@@ -1,0 +1,19 @@
+# Binaries
+/tgit
+/bin/
+/dist/
+/build/
+*.exe
+*.test
+*.out
+
+# Go
+/vendor/
+go.work
+go.work.sum
+
+# Editors / OS
+.idea/
+.vscode/
+*.swp
+.DS_Store

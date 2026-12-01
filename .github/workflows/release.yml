@@ -1,0 +1,159 @@
+name: Release
+
+# Runs when a semver tag is pushed, e.g. v1.0.0 or v1.1.0-rc.1.
+on:
+  push:
+    tags:
+      - "v[0-9]+.[0-9]+.[0-9]+"
+      - "v[0-9]+.[0-9]+.[0-9]+-*"
+
+permissions:
+  contents: write # create the release and upload its files
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # the previous tag, for the changelog link
+
+      # The release notes are the annotated tag's message, after its first line (the title).
+      # checkout may leave the tag lightweight, so fetch the tag object itself.
+      - name: Release notes from the tag
+        env:
+          VERSION: ${{ github.ref_name }}
+          REPO: ${{ github.repository }}
+        run: |
+          git fetch --force origin "refs/tags/$VERSION:refs/tags/$VERSION"
+          if [ "$(git cat-file -t "$VERSION")" != tag ]; then
+            echo "::error::$VERSION is not an annotated tag; its message holds the release notes"
+            exit 1
+          fi
+          git tag -l --format='%(contents:body)' "$VERSION" > notes.md
+          if ! grep -q '[^[:space:]]' notes.md; then
+            echo "::error::the tag message of $VERSION has no release notes after its first line"
+            exit 1
+          fi
+          prev=$(git describe --tags --abbrev=0 "$VERSION^" 2>/dev/null || true)
+          if [ -n "$prev" ]; then
+            printf '\n**Full Changelog**: https://github.com/%s/compare/%s...%s\n' "$REPO" "$prev" "$VERSION" >> notes.md
+          fi
+          cat notes.md
+
+      # A tag pushed again (to fix its notes) updates the existing release's notes and stops.
+      - name: Existing release
+        id: existing
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ github.ref_name }}
+        run: |
+          if gh release view "$VERSION" >/dev/null 2>&1; then
+            gh release edit "$VERSION" --notes-file notes.md
+            echo "done=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/setup-go@v5
+        if: steps.existing.outputs.done != 'true'
+        with:
+          go-version-file: go.mod
+
+      - name: Test
+        if: steps.existing.outputs.done != 'true'
+        run: go test ./...
+
+      - name: Build binaries
+        if: steps.existing.outputs.done != 'true'
+        env:
+          VERSION: ${{ github.ref_name }}
+          CGO_ENABLED: "0"
+        run: |
+          mkdir -p dist
+          for target in darwin/arm64 darwin/amd64 linux/amd64 linux/arm64 windows/amd64 windows/arm64; do
+            os="${target%/*}"
+            arch="${target#*/}"
+            name="tgit_${VERSION}_${os}_${arch}"
+            bin="tgit"
+            [ "$os" = windows ] && bin="tgit.exe"
+
+            mkdir -p "build/$name"
+            GOOS="$os" GOARCH="$arch" go build -trimpath \
+              -ldflags "-s -w -X main.version=${VERSION}" \
+              -o "build/$name/$bin" .
+            cp README.md SPEC.md "build/$name/"
+
+            # The bare binary, plus an archive with the README and the spec.
+            if [ "$os" = windows ]; then
+              cp "build/$name/$bin" "dist/$name.exe"
+              (cd build && zip -qr "../dist/$name.zip" "$name")
+            else
+              cp "build/$name/$bin" "dist/$name"
+              tar -C build -czf "dist/$name.tar.gz" "$name"
+            fi
+          done
+          (cd dist && sha256sum * > checksums.txt)
+          ls -l dist
+
+      - name: Create release
+        if: steps.existing.outputs.done != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ github.ref_name }}
+        run: |
+          flags=()
+          case "$VERSION" in *-*) flags+=(--prerelease) ;; esac
+          gh release create "$VERSION" dist/* \
+            --title "tgit $VERSION" \
+            --notes-file notes.md \
+            --verify-tag \
+            "${flags[@]}"
+
+  # Opens a pull request on allco/homebrew-tap that bumps Formula/tgit.rb to this release, using
+  # the tap's own scripts/bump.sh. The tap's CI installs and tests it; merging it ships it to brew.
+  # Needs the HOMEBREW_TAP_TOKEN secret: a fine-grained token for allco/homebrew-tap with
+  # "Contents" and "Pull requests" read/write. Skipped for pre-releases and when the secret is unset.
+  homebrew:
+    needs: release
+    if: ${{ !contains(github.ref_name, '-') }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check the token
+        id: token
+        env:
+          TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+        run: |
+          if [ -z "$TOKEN" ]; then
+            echo "::warning::HOMEBREW_TAP_TOKEN is not set; bump the formula by hand (allco/homebrew-tap: scripts/bump.sh tgit ${{ github.ref_name }})"
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/checkout@v4
+        if: steps.token.outputs.skip != 'true'
+        with:
+          repository: allco/homebrew-tap
+          token: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          path: tap
+
+      - name: Open a pull request
+        if: steps.token.outputs.skip != 'true'
+        working-directory: tap
+        env:
+          GH_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          VERSION: ${{ github.ref_name }}
+        run: |
+          scripts/bump.sh tgit "$VERSION"
+          if git diff --quiet && [ -z "$(git status --porcelain)" ]; then
+            echo "Formula/tgit.rb is already at $VERSION"
+            exit 0
+          fi
+          branch="tgit-$VERSION"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -b "$branch"
+          git add Formula/tgit.rb
+          git commit -m "tgit $VERSION"
+          git push --force origin "$branch"
+          if [ -z "$(gh pr list --head "$branch" --json number -q '.[].number')" ]; then
+            gh pr create --base main --head "$branch" --title "tgit $VERSION" \
+              --body "Bumps tgit to [$VERSION](https://github.com/allco/tgit/releases/tag/$VERSION). Opened by tgit's release workflow."
+          fi
