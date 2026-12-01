@@ -21,22 +21,23 @@ const (
 )
 
 var (
-	accent      = lipgloss.Color("208")
-	dimStyle    = lipgloss.NewStyle().Foreground(lipgloss.Color("241"))
-	errStyle    = lipgloss.NewStyle().Foreground(lipgloss.Color("196"))
-	borderStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("240"))
-	titleStyle  = lipgloss.NewStyle().Bold(true)
-	cursorMark  = lipgloss.NewStyle().Foreground(lipgloss.Color("212")).Render("▌")
-	cursorDim   = lipgloss.NewStyle().Foreground(lipgloss.Color("241")).Render("▌")
-	selStyle    = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("229"))
-	headStyle   = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("40"))
-	localStyle  = lipgloss.NewStyle().Foreground(lipgloss.Color("40"))
-	remoteStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("141"))
-	tagStyle    = lipgloss.NewStyle().Foreground(lipgloss.Color("220"))
-	folderStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("75"))
-	aheadStyle  = lipgloss.NewStyle().Foreground(lipgloss.Color("40"))
-	behindStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("203"))
-	hashStyle   = lipgloss.NewStyle().Foreground(lipgloss.Color("244"))
+	accent           = lipgloss.Color("208")
+	dimStyle         = lipgloss.NewStyle().Foreground(lipgloss.Color("241"))
+	errStyle         = lipgloss.NewStyle().Foreground(lipgloss.Color("196"))
+	borderStyle      = lipgloss.NewStyle().Foreground(lipgloss.Color("240"))
+	focusBorderStyle = lipgloss.NewStyle().Foreground(accent)
+	titleStyle       = lipgloss.NewStyle().Bold(true)
+	cursorMark       = lipgloss.NewStyle().Foreground(lipgloss.Color("212")).Render("▌")
+	cursorDim        = lipgloss.NewStyle().Foreground(lipgloss.Color("241")).Render("▌")
+	selStyle         = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("229"))
+	headStyle        = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("40"))
+	localStyle       = lipgloss.NewStyle().Foreground(lipgloss.Color("40"))
+	remoteStyle      = lipgloss.NewStyle().Foreground(lipgloss.Color("141"))
+	tagStyle         = lipgloss.NewStyle().Foreground(lipgloss.Color("220"))
+	folderStyle      = lipgloss.NewStyle().Foreground(lipgloss.Color("75"))
+	aheadStyle       = lipgloss.NewStyle().Foreground(lipgloss.Color("40"))
+	behindStyle      = lipgloss.NewStyle().Foreground(lipgloss.Color("203"))
+	hashStyle        = lipgloss.NewStyle().Foreground(lipgloss.Color("244"))
 )
 
 type focusPane int
@@ -44,6 +45,7 @@ type focusPane int
 const (
 	focusBranches focusPane = iota
 	focusLog
+	focusDetails
 )
 
 // ---- messages ----
@@ -67,6 +69,25 @@ type logMsg struct {
 }
 
 type selectMsg struct{ gen int }
+
+type detailsWantMsg struct{ gen int }
+
+type detailsMsg struct {
+	hash string
+	d    *Details
+	err  error
+}
+
+// detState is the details side: the commit it shows (or is about to), and its scroll.
+type detState struct {
+	want    string // the selected commit
+	gen     int    // bumped when want changes, for the debounce
+	d       *Details
+	err     error
+	loading bool
+	offset  int
+	lines   int // lines in the last render, to clamp the scroll
+}
 
 // ---- the log of the selected branch ----
 
@@ -103,6 +124,8 @@ type model struct {
 	tree   *branchTree
 	log    logState
 	selGen int
+	det    detState
+	cache  map[string]*Details // details already loaded, by hash; cleared on reload
 	focus  focusPane
 	help   bool
 	err    string // the last error, shown in the status line
@@ -122,6 +145,7 @@ func newModel(dir string) *model {
 		spinner: sp,
 		upd:     newUpdater("tgit", version, true),
 		focus:   focusBranches,
+		cache:   map[string]*Details{},
 	}
 }
 
@@ -179,16 +203,64 @@ func (m *model) reload() tea.Cmd {
 		keep = m.log.commits[m.log.cursor].Hash
 	}
 	m.err = ""
+	m.cache = map[string]*Details{}
+	m.det = detState{gen: m.det.gen + 1}
 	cmd := m.showRev(m.log.rev)
 	m.log.keepHash = keep
 	return tea.Batch(m.refsCmd(), cmd)
 }
 
 func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	_, cmd := m.update(msg)
+	if _, tick := msg.(spinner.TickMsg); tick {
+		return m, cmd
+	}
+	return m, tea.Batch(cmd, m.syncDetails())
+}
+
+// syncDetails starts loading the details when the selected commit changed: at once from the
+// cache, else after the same short pause as the tree, so scrolling the log stays quick.
+func (m *model) syncDetails() tea.Cmd {
+	hash := ""
+	if m.log.cursor < len(m.log.commits) {
+		hash = m.log.commits[m.log.cursor].Hash
+	}
+	if hash == m.det.want {
+		return nil
+	}
+	m.det = detState{want: hash, gen: m.det.gen + 1}
+	if hash == "" {
+		return nil
+	}
+	if d, ok := m.cache[hash]; ok {
+		m.det.d = d
+		return nil
+	}
+	m.det.loading = true
+	gen := m.det.gen
+	return tea.Tick(selectDelay, func(time.Time) tea.Msg { return detailsWantMsg{gen} })
+}
+
+func (m *model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if ok, cmd := m.upd.Update(msg); ok {
 		return m, cmd
 	}
 	switch msg := msg.(type) {
+	case detailsWantMsg:
+		if msg.gen == m.det.gen && m.det.want != "" {
+			root, hash := m.root, m.det.want
+			return m, func() tea.Msg {
+				d, err := loadDetails(root, hash)
+				return detailsMsg{hash, d, err}
+			}
+		}
+	case detailsMsg:
+		if msg.err == nil {
+			m.cache[msg.hash] = msg.d
+		}
+		if msg.hash == m.det.want {
+			m.det.d, m.det.err, m.det.loading = msg.d, msg.err, false
+		}
 	case tea.WindowSizeMsg:
 		m.width, m.height = msg.Width, msg.Height
 	case spinner.TickMsg:
@@ -336,26 +408,51 @@ func (m *model) key(k string) tea.Cmd {
 	case "?":
 		m.help = true
 		return nil
-	case "tab", "shift+tab":
-		if m.focus == focusBranches {
-			m.focus = focusLog
-		} else {
-			m.focus = focusBranches
-		}
+	case "tab":
+		m.focus = (m.focus + 1) % 3
+		return nil
+	case "shift+tab":
+		m.focus = (m.focus + 2) % 3
 		return nil
 	case "r":
 		return m.reload()
 	}
-	if m.focus == focusBranches {
+	switch m.focus {
+	case focusBranches:
 		return m.treeKey(k)
+	case focusDetails:
+		return m.detailsKey(k)
 	}
 	return m.logKey(k)
+}
+
+func (m *model) detailsKey(k string) tea.Cmd {
+	d := &m.det
+	page := max(m.layout().detH-1, 1)
+	switch k {
+	case "up", "k":
+		d.offset--
+	case "down", "j":
+		d.offset++
+	case "pgup":
+		d.offset -= page
+	case "pgdown", " ":
+		d.offset += page
+	case "home", "g":
+		d.offset = 0
+	case "end", "G":
+		d.offset = d.lines
+	case "left", "h", "esc":
+		m.focus = focusLog
+	}
+	d.offset = clamp(d.offset, 0, max(d.lines-m.layout().detH, 0))
+	return nil
 }
 
 func (m *model) treeKey(k string) tea.Cmd {
 	t := m.tree
 	before := t.cursor
-	page := max(m.bodyHeight()-1, 1)
+	page := max(m.layout().h-1, 1)
 	switch k {
 	case "up", "k":
 		t.move(-1)
@@ -392,7 +489,7 @@ func (m *model) treeKey(k string) tea.Cmd {
 
 func (m *model) logKey(k string) tea.Cmd {
 	l := &m.log
-	page := max(m.bodyHeight()-1, 1)
+	page := max(m.layout().logH-1, 1)
 	switch k {
 	case "up", "k":
 		l.cursor--
@@ -408,6 +505,8 @@ func (m *model) logKey(k string) tea.Cmd {
 		l.cursor = len(l.commits) - 1
 	case "left", "h", "esc":
 		m.focus = focusBranches
+	case "right", "l", "enter":
+		m.focus = focusDetails
 	}
 	l.cursor = clamp(l.cursor, 0, len(l.commits)-1)
 	return m.needMore()
@@ -419,39 +518,38 @@ func (m *model) mouse(msg tea.MouseMsg) tea.Cmd {
 	if m.splash || m.help || m.fatal != nil {
 		return nil
 	}
-	bw := m.branchWidth()
-	pane := focusBranches
-	if msg.X >= bw {
-		pane = focusLog
+	ly := m.layout()
+	pane, row := ly.at(msg.X, msg.Y)
+	if pane < 0 {
+		return nil
 	}
-	row := msg.Y - 1 // the top border
 	switch {
 	case msg.Button == tea.MouseButtonWheelUp || msg.Button == tea.MouseButtonWheelDown:
 		d := wheelLines
 		if msg.Button == tea.MouseButtonWheelUp {
 			d = -d
 		}
-		if pane == focusBranches {
+		switch pane {
+		case focusBranches:
 			before := m.tree.cursor
 			m.tree.move(d)
 			if m.tree.cursor != before {
 				return m.treeMoved()
 			}
-			return nil
+		case focusLog:
+			m.log.cursor = clamp(m.log.cursor+d, 0, len(m.log.commits)-1)
+			return m.needMore()
+		case focusDetails:
+			m.det.offset = clamp(m.det.offset+d, 0, max(m.det.lines-ly.detH, 0))
 		}
-		m.log.cursor = clamp(m.log.cursor+d, 0, len(m.log.commits)-1)
-		return m.needMore()
 	case msg.Action == tea.MouseActionPress && msg.Button == tea.MouseButtonLeft:
-		if msg.Y >= m.height-1 {
-			return nil
-		}
 		m.focus = pane
-		if row < 0 || row >= m.bodyHeight() {
+		if row < 0 {
 			return nil
 		}
-		if pane == focusBranches {
-			i := m.tree.offset + row
-			if i < len(m.tree.rows) {
+		switch pane {
+		case focusBranches:
+			if i := m.tree.offset + row; i < len(m.tree.rows) {
 				if i == m.tree.cursor {
 					m.tree.toggle()
 					return nil
@@ -459,11 +557,11 @@ func (m *model) mouse(msg tea.MouseMsg) tea.Cmd {
 				m.tree.cursor = i
 				return m.treeMoved()
 			}
-			return nil
-		}
-		if i := m.log.offset + row; i < len(m.log.commits) {
-			m.log.cursor = i
-			return m.needMore()
+		case focusLog:
+			if i := m.log.offset + row; i < len(m.log.commits) {
+				m.log.cursor = i
+				return m.needMore()
+			}
 		}
 	}
 	return nil
@@ -471,8 +569,64 @@ func (m *model) mouse(msg tea.MouseMsg) tea.Cmd {
 
 // ---- layout ----
 
-// bodyHeight is the number of rows inside a pane's border.
-func (m *model) bodyHeight() int { return max(m.height-3, 1) }
+// layout is where the three sides of the frame are. The tree is on the left. On a wide terminal
+// the details are a third column on the right, as in IDEA; otherwise they are under the log.
+//
+//	╭─ Branches ─┬─ Log ──────┬─ Details ─╮      ╭─ Branches ─┬─ Log ──────╮
+//	│            │            │           │      │            │            │
+//	╰────────────┴────────────┴───────────╯      │            ├─ Details ──┤
+//	                                             │            │            │
+//	                                             ╰────────────┴────────────╯
+type layout struct {
+	h          int  // rows inside the frame
+	lw, rw, dw int  // inner widths: tree, log, details
+	side       bool // details on the right, else under the log
+	logH, detH int  // rows of the log and of the details
+}
+
+const sideDetailsWidth = 130 // from this width on, the details are a column
+
+func (m *model) layout() layout {
+	ly := layout{h: max(m.height-3, 1)}
+	bw := m.branchWidth()
+	ly.lw = bw - 1
+	if m.width >= sideDetailsWidth {
+		ly.side = true
+		ly.dw = clamp((m.width-bw)*2/5, 36, 70)
+		ly.rw = m.width - bw - ly.dw - 3
+		ly.logH, ly.detH = ly.h, ly.h
+		return ly
+	}
+	ly.rw = m.width - bw - 2
+	ly.dw = ly.rw
+	ly.logH = max(ly.h*11/20, 1)
+	ly.detH = max(ly.h-ly.logH-1, 0)
+	return ly
+}
+
+// at says which side a screen cell is on, and the row inside it (-1 on a border); -1 for none.
+func (ly layout) at(x, y int) (focusPane, int) {
+	row := y - 1
+	if row < 0 || row >= ly.h {
+		return -1, -1
+	}
+	if x <= ly.lw {
+		return focusBranches, row
+	}
+	if ly.side {
+		if x <= ly.lw+1+ly.rw {
+			return focusLog, row
+		}
+		return focusDetails, row
+	}
+	switch {
+	case row < ly.logH:
+		return focusLog, row
+	case row == ly.logH:
+		return focusDetails, -1
+	}
+	return focusDetails, row - ly.logH - 1
+}
 
 func (m *model) branchWidth() int {
 	if m.width < 70 {
@@ -495,47 +649,99 @@ func (m *model) View() string {
 	if m.help {
 		return m.helpView()
 	}
-	bw := m.branchWidth()
-	h := m.bodyHeight()
-	return m.frame(bw, h) + "\n" + m.statusLine()
+	return m.frame(m.layout()) + "\n" + m.statusLine()
 }
 
-// frame draws the branch tree and the log in one border, side by side with a divider, as IDEA
-// and Android Studio do: the tree drives the log next to it. The focused side's title is in
-// the accent color.
-//
-//	╭─ Branches ───┬─ Log: main · 120 commits ─╮
-//	│ tree         │ log                        │
-//	╰──────────────┴────────────────────────────╯
-func (m *model) frame(bw, h int) string {
-	lw := bw - 1           // the tree, between the left border and the divider
-	rw := m.width - bw - 2 // the log, between the divider and the right border
-	left := m.treeLines(lw, h)
-	right := m.logLines(rw, h)
-	bs := borderStyle
-	title := func(t string, w int, focused bool) string {
+// frame draws the tree, the log and the details in one border with shared dividers, as IDEA
+// and Android Studio do: the tree drives the log beside it, and the log drives the details.
+// The focused side's border (with the dividers and corners it shares) and title are in the
+// accent color.
+func (m *model) frame(ly layout) string {
+	tree := m.treeLines(ly.lw, ly.h)
+	logs := m.logLines(ly.rw, ly.logH)
+	det := m.detailsLines(ly.dw, ly.detH)
+	const b, l, d = focusBranches, focusLog, focusDetails
+	// br draws border characters, highlighted when one of the sides they belong to is focused.
+	br := func(s string, sides ...focusPane) string {
+		for _, p := range sides {
+			if p == m.focus {
+				return focusBorderStyle.Render(s)
+			}
+		}
+		return borderStyle.Render(s)
+	}
+	title := func(t string, w int, side focusPane, sides ...focusPane) string {
 		t = ansi.Truncate(" "+t+" ", max(w-2, 0), "…")
 		ts := titleStyle
-		if focused {
+		if m.focus == side {
 			ts = ts.Foreground(accent)
 		}
-		return bs.Render("─") + ts.Render(t) + bs.Render(strings.Repeat("─", max(w-1-lipgloss.Width(t), 0)))
+		return br("─", sides...) + ts.Render(t) + br(strings.Repeat("─", max(w-1-lipgloss.Width(t), 0)), sides...)
 	}
-	var b strings.Builder
-	b.WriteString(bs.Render("╭") + title("Branches", lw, m.focus == focusBranches) + bs.Render("┬") +
-		title(m.logTitle(), rw, m.focus == focusLog) + bs.Render("╮") + "\n")
-	for i := 0; i < h; i++ {
-		l, r := "", ""
-		if i < len(left) {
-			l = left[i]
+	at := func(lines []string, i int) string {
+		if i >= 0 && i < len(lines) {
+			return lines[i]
 		}
-		if i < len(right) {
-			r = right[i]
-		}
-		b.WriteString(bs.Render("│") + fit(l, lw) + bs.Render("│") + fit(r, rw) + bs.Render("│") + "\n")
+		return ""
 	}
-	b.WriteString(bs.Render("╰" + strings.Repeat("─", lw) + "┴" + strings.Repeat("─", rw) + "╯"))
-	return b.String()
+	var sb strings.Builder
+	sb.WriteString(br("╭", b) + title("Branches", ly.lw, b, b) + br("┬", b, l) + title(m.logTitle(), ly.rw, l, l))
+	if ly.side {
+		sb.WriteString(br("┬", l, d) + title(m.detailsTitle(), ly.dw, d, d) + br("╮", d))
+	} else {
+		sb.WriteString(br("╮", l))
+	}
+	sb.WriteString("\n")
+	for i := 0; i < ly.h; i++ {
+		sb.WriteString(br("│", b) + fit(at(tree, i), ly.lw))
+		switch {
+		case ly.side:
+			sb.WriteString(br("│", b, l) + fit(at(logs, i), ly.rw) + br("│", l, d) + fit(at(det, i), ly.dw) + br("│", d))
+		case i < ly.logH:
+			sb.WriteString(br("│", b, l) + fit(at(logs, i), ly.rw) + br("│", l))
+		case i == ly.logH:
+			sb.WriteString(br("├", b, l, d) + title(m.detailsTitle(), ly.rw, d, l, d) + br("┤", l, d))
+		default:
+			sb.WriteString(br("│", b, d) + fit(at(det, i-ly.logH-1), ly.rw) + br("│", d))
+		}
+		sb.WriteString("\n")
+	}
+	last := l // the side along the bottom, right of the tree
+	if !ly.side {
+		last = d
+	}
+	sb.WriteString(br("╰"+strings.Repeat("─", ly.lw), b) + br("┴", b, last) + br(strings.Repeat("─", ly.rw), last))
+	if ly.side {
+		sb.WriteString(br("┴", l, d) + br(strings.Repeat("─", ly.dw), d))
+	}
+	sb.WriteString(br("╯", last, d))
+	return sb.String()
+}
+
+func (m *model) detailsTitle() string {
+	if m.det.d != nil {
+		return "Commit " + shortHash(m.det.d.Hash)
+	}
+	return "Details"
+}
+
+// detailsLines is the visible part of the details side, scrolled by det.offset.
+func (m *model) detailsLines(w, h int) []string {
+	d := &m.det
+	var all []string
+	switch {
+	case d.err != nil:
+		all = []string{errStyle.Render(" " + d.err.Error())}
+	case d.d != nil:
+		all = detailLines(d.d, w)
+	case d.loading:
+		all = []string{" " + m.spinner.View() + dimStyle.Render("loading…")}
+	case d.want == "":
+		all = []string{dimStyle.Render(" no commit selected")}
+	}
+	d.lines = len(all)
+	d.offset = clamp(d.offset, 0, max(len(all)-h, 0))
+	return all[d.offset:min(d.offset+h, len(all))]
 }
 
 // fit cuts or pads a styled string to exactly w cells.
@@ -761,7 +967,7 @@ func (m *model) statusLine() string {
 		c := m.log.commits[m.log.cursor]
 		left += "  " + hashStyle.Render(shortHash(c.Hash))
 	}
-	right := dimStyle.Render("tab switch · ←→ open/close · r refresh · ? help · q quit ")
+	right := dimStyle.Render("tab next side · ←→ open/close · r refresh · ? help · q quit ")
 	if m.err != "" {
 		right = errStyle.Render(m.err) + " "
 	}
@@ -780,11 +986,11 @@ func (m *model) statusLine() string {
 }
 
 var helpKeys = [][2]string{
-	{"tab", "switch between the branches and the log"},
-	{"↑ ↓  k j", "move; in the tree the log follows the selected branch"},
+	{"tab shift+tab", "next / previous side: branches, log, details"},
+	{"↑ ↓  k j", "move; the log follows the tree, the details follow the log"},
 	{"pgup pgdn", "move by a page"},
 	{"home end  g G", "go to the top / bottom"},
-	{"← →  h l", "close / open a folder; → or enter from a branch goes to its log"},
+	{"← →  h l", "close / open a folder; → goes to the log, then to the details; ← back"},
 	{"enter space", "open / close a folder"},
 	{"r", "reload branches and the log"},
 	{"u", "update to a newer release, when the status line shows one"},
@@ -792,16 +998,35 @@ var helpKeys = [][2]string{
 	{"q  ctrl+c", "quit"},
 }
 
+// helpView is the help: the small logo and the version centred over a two-column list of
+// keys, all as one left-aligned block in the middle of the screen.
 func (m *model) helpView() string {
-	var b strings.Builder
-	b.WriteString(strings.Join(logoLines(cornerLogo), "\n") + "\n\n")
-	b.WriteString(dimStyle.Render("tgit "+version+" · a git client in your terminal") + "\n\n")
+	keyW := 0
 	for _, k := range helpKeys {
-		b.WriteString(fmt.Sprintf("  %s  %s\n", titleStyle.Foreground(accent).Render(fmt.Sprintf("%-14s", k[0])), k[1]))
+		keyW = max(keyW, lipgloss.Width(k[0]))
 	}
-	b.WriteString("\n" + dimStyle.Render("Selecting a branch shows its log; it doesn't check it out.") + "\n")
-	b.WriteString(dimStyle.Render("Mouse: click selects, click again opens/closes a folder, the wheel moves.") + "\n\n")
-	b.WriteString(dimStyle.Render(projectURL("tgit")) + "\n")
-	b.WriteString(dimStyle.Render("any key closes this help"))
-	return lipgloss.Place(m.width, m.height, lipgloss.Center, lipgloss.Center, b.String())
+	keyStyle := titleStyle.Foreground(accent)
+	var body []string
+	for _, k := range helpKeys {
+		body = append(body, keyStyle.Render(fit(k[0], keyW))+"  "+k[1])
+	}
+	body = append(body, "",
+		dimStyle.Render("Selecting a branch shows its log; it doesn't check it out."),
+		dimStyle.Render("Mouse: a click selects (again: opens/closes a folder), the wheel moves."),
+		"",
+		dimStyle.Render(projectURL("tgit")),
+		dimStyle.Render("any key closes this help"))
+	w := 0
+	for _, l := range body {
+		w = max(w, lipgloss.Width(l))
+	}
+	head := append(logoLines(cornerLogo), "", dimStyle.Render("tgit "+version+" · a git client in your terminal"), "")
+	var lines []string
+	for _, l := range head {
+		lines = append(lines, lipgloss.PlaceHorizontal(w, lipgloss.Center, l))
+	}
+	for _, l := range body {
+		lines = append(lines, fit(l, w))
+	}
+	return lipgloss.Place(m.width, m.height, lipgloss.Center, lipgloss.Center, strings.Join(lines, "\n"))
 }

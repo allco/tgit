@@ -25,9 +25,12 @@ IntelliJ IDEA / Android Studio. Read [SPEC.md](SPEC.md) for the design and the p
 - `graph.go`: `graph.add` lays out one commit at a time and keeps lane state, so pages append.
 - `branches.go`: `branchTree.set` rebuilds from refs and keeps open folders and the cursor (by
   node path). Tags start closed (`startsClosed`).
-- `ui.go`: messages `repoMsg` → `refsMsg` → `logMsg`. The log has a `gen`; `showRev` bumps it, and
+- `details.go`: `loadDetails` (two `git show` calls) and `detailLines` (rendering).
+- `ui.go`: messages `repoMsg` → `refsMsg` → `logMsg`; `Update` wraps `update` and then calls
+  `syncDetails`, which notices a new log cursor and loads its details (debounced, cached). The log has a `gen`; `showRev` bumps it, and
   pages from an older gen are dropped. Tree moves go through `treeMoved` (150 ms debounce).
-  `frame` draws both sides in one border.
+  `layout()` decides where the sides go (details right from 130 columns, else under the log);
+  `frame` draws them in one border, the focused side's border in the accent color (`br`).
 - Tests (`tgit_test.go`) build real repositories with git in temp folders (`testRepo`), and
   `drive` runs commands synchronously. `TGIT_SHOW=1 go test -run TestShow -v .` prints the
   screen.

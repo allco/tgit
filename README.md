@@ -1,23 +1,31 @@
 # tgit
 
 A git client in your terminal, modelled on the Git log of IntelliJ IDEA and Android Studio. Run it
-in a repository: the branch tree is on the left, and the log of the branch you select there is on
-the right, with the commit graph. Selecting a branch shows its history; it doesn't check it out.
+in a repository: the branch tree is on the left, the log of the branch you select there is next to
+it with the commit graph, and the details of the selected commit (its message and changed files)
+are on the right. Selecting a branch shows its history; it doesn't check it out.
 
 ```
-╭─ Branches ──────────────┬─ Log: main · 6 commits ───────────────────────────────╮
-│   HEAD (main)           │▌●   [main] m3 (not pushed)                 Jan 2 11:00 │
-│ ▾ Local                 │ ●─╮ [origin/main] merge feature/a          Jan 2 11:00 │
-│   ▾ feature             │ │ ● [feature/a] [origin/feature/a] a2      Jan 2 11:00 │
-│       a                 │ │ ● a1                                     Jan 2 11:00 │
-│       b                 │ ● │ m2                                     Jan 2 11:00 │
-│▌    ● main ↑1           │ ●─╯ <v1.0> m1                              Jan 2 11:00 │
-│ ▾ Remote                │                                                        │
-│   ▾ origin              │                                                        │
-│ ▸ Tags                  │                                                        │
-╰─────────────────────────┴────────────────────────────────────────────────────────╯
- tgit demo on main  5333ba30          tab switch · ←→ open/close · r refresh · ? help
+╭─ Branches ──────────┬─ Log: main · 6 commits ─────────────────────┬─ Commit 9c1e0a7f ─────────╮
+│   HEAD (main)       │▌●   [main] Rework files         Jan 2 11:00 │ Rework files              │
+│ ▾ Local             │ ●─╮ [origin/main] merge feature Jan 2 11:00 │                           │
+│   ▾ feature         │ │ ● [feature/a] a2              Jan 2 11:00 │ A body that explains why. │
+│       a             │ │ ● a1                          Jan 2 11:00 │                           │
+│       b             │ ● │ m2                          Jan 2 11:00 │ Ada <ada@example.com>     │
+│▌    ● main ↑1       │ ●─╯ <v1.0> m1                   Jan 2 11:00 │ Jan 2, 2026 11:00         │
+│ ▾ Remote            │                                             │ commit 9c1e0a7f           │
+│   ▾ origin          │                                             │ parent 5333ba30           │
+│ ▸ Tags              │                                             │                           │
+│                     │                                             │ Changed files (3)         │
+│                     │                                             │ M change.txt              │
+│                     │                                             │ A docs/added.md           │
+│                     │                                             │ R src/new.go ← src/old.go │
+╰─────────────────────┴─────────────────────────────────────────────┴───────────────────────────╯
+ tgit demo on main  9c1e0a7f              tab next side · ←→ open/close · r refresh · ? help
 ```
+
+The focused side has an orange border and title. On terminals narrower than 130 columns the
+details sit under the log instead of beside it.
 
 The design, including what isn't built yet, is in [SPEC.md](SPEC.md).
 
@@ -80,6 +88,17 @@ quits.
   histories open at once.
 - The status line shows the selected commit's hash.
 
+### The details
+
+- The selected commit's full message, its author and date (and the committer, when someone
+  else committed it or later), its hash and parents, and the files it changed: `A` added, `M`
+  modified, `D` deleted, `R` renamed (with the old path), `C` copied, `T` type changed. A merge
+  is compared with its first parent, as IDEA does.
+- They load a moment after the log cursor stops, and are kept, so going back to a commit is
+  instant. `r` drops them.
+- Long messages scroll: focus the details (`tab`, `→` from the log, or a click) and use the
+  arrows, page keys, `home` and `end`.
+
 ### Updates
 
 tgit looks for a newer [release](https://github.com/allco/tgit/releases) when it starts and
@@ -101,19 +120,19 @@ one and offers to restart. `tgit --update` does the same from the command line.
 
 | Key | Action |
 |---|---|
-| `tab` / `shift+tab` | switch between the branch tree and the log |
-| `↑` `↓` / `k` `j` | move; in the tree, the log follows the selected branch |
+| `tab` / `shift+tab` | next / previous side: branches, log, details |
+| `↑` `↓` / `k` `j` | move; the log follows the tree, the details follow the log; in the details, scroll |
 | `pgup` `pgdn` | move by a page |
 | `home` `end` / `g` `G` | go to the top / bottom |
-| `←` `→` / `h` `l` | close / open a folder; `→` on a branch goes to its log, `←` in the log goes back |
+| `←` `→` / `h` `l` | close / open a folder; `→` goes from a branch to its log, and from the log to the details; `←` goes back |
 | `enter` / `space` | open / close a folder; on a branch, go to its log |
 | `r` | reload the branches and the log |
 | `u` | update to a newer release, when the status line shows one |
 | `?` | help |
 | `q` / `ctrl+c` | quit |
 
-Mouse: a click selects a row (a second click opens or closes a folder), and the wheel moves
-through the side it is over.
+Mouse: a click focuses a side and selects a row (a second click opens or closes a folder), and
+the wheel moves through the side it is over.
 
 ## Development
 
@@ -129,7 +148,8 @@ TGIT_SHOW=1 go test -run TestShow -v .   # prints the screen for a test reposito
 | `git.go` | running git, finding the repository, reading refs and the log |
 | `graph.go` | the commit graph: lanes, laid out page by page |
 | `branches.go` | the branch tree: building it from refs, folders, the cursor |
-| `ui.go` | the Bubble Tea app: loading, keys, mouse, the frame, the log columns, the status line, help |
+| `details.go` | a commit's details: `git show` for the message and the changed files, and their lines |
+| `ui.go` | the Bubble Tea app: loading, keys, mouse, the layout and frame, the log columns, the status line, help |
 | `splash.go` | the start-up splash and the logo |
 | `update.go`, `update_source.go`, `restart*.go` | the update check and self-update (shared with tdash and tglab) |
 | `scripts/build.sh`, `scripts/install.sh` | build with the version from `git describe`; install into `~/bin` |

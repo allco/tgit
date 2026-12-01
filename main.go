@@ -84,16 +84,18 @@ Options:
                     show this help
   --version         print the version
 
-The left pane is the branch tree (HEAD, local, remote, tags); the right pane is the log of the
-branch selected there. Selecting a branch doesn't check it out. tgit looks for a newer release
+The frame has three sides: the branch tree (HEAD, local, remote, tags), the log of the branch
+selected there, and the details of the selected commit (message, changed files). Selecting a
+branch doesn't check it out. tgit looks for a newer release
 at start and once a day; the status line shows one, and u updates (after asking).
 
 Keys:
-  tab               switch between the branches and the log
-  up/down, k/j      move; in the tree the log follows the selected branch
+  tab, shift+tab    next / previous side: branches, log, details
+  up/down, k/j      move; the log follows the tree, the details follow the log
   pgup/pgdn         move by a page
   home/end, g/G     go to the top / bottom
-  left/right, h/l   close / open a folder; right or enter from a branch goes to its log
+  left/right, h/l   close / open a folder; right goes from a branch to its log, and from
+                    the log to the details; left goes back
   enter, space      open / close a folder
   r                 reload branches and the log
   u                 update to a newer release, when the status line shows one

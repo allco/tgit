@@ -19,8 +19,13 @@ describes what is built.
   quits (exit code 1, the reason on stderr).
 - **Selected ≠ checked out.** The tree cursor selects what the log shows. The checked-out branch
   has its own mark (green, `●`) wherever the cursor is. Checking out will be an explicit action.
-- **One frame:** the tree and the log are two sides of one bordered frame with a shared divider,
-  as in Android Studio, so it reads as one tool: the tree drives the log beside it.
+- **One frame:** the tree, the log and the details are sides of one bordered frame with shared
+  dividers, as in Android Studio, so it reads as one tool: the tree drives the log, the log
+  drives the details. From 130 columns the details are a third column (IDEA's place for them);
+  below that they sit under the log. The focused side's border and title are orange.
+- **Details** come from `git show` (`-s` with a NUL-separated format for the message and people;
+  `--name-status -z -M --diff-merges=first-parent` for the files). They load 150 ms after the
+  log cursor stops and are cached by hash until `r`.
 - **The log** of a selection is `git log --topo-order <ref>` (only that branch's history), read
   500 commits at a time. The graph is laid out by tgit itself (not `git log --graph`), so rows
   can be colored and selected and the layout continues across pages.
@@ -32,18 +37,18 @@ describes what is built.
 - **Install and update** like tdash: GitHub releases, Homebrew (`allco/tap/tgit`), and the
   self-update (off for Homebrew installs). Each stable release opens a pull request on the tap.
 
-## 2. Built (v0.1)
+## 2. Built (v0.1.0)
 
 - Splash; "not a git repository" and "git not installed" on the splash.
 - Branch tree: HEAD, Local, Remote (per remote), Tags; `/` folders; ahead/behind and gone.
 - Log of the selected ref with graph, ref labels, author, date; paging; reload with `r`.
+- Details of the selected commit: message, author/committer, hash, parents, changed files.
 - Keys, mouse (click, wheel), help overlay, status line, self-update.
 
 ## 3. Proposed next steps, simplest first
 
-1. **Commit details:** a third side (or a split under the log) with the full message, author,
-   committer, dates, parents, and the list of changed files (`git show --stat --name-status`).
-2. **Diff of a file** in the selected commit (`git show <commit> -- <file>`), colored, scrollable.
+1. **Diff of a file** in the selected commit (`git show <commit> -- <file>`), colored, scrollable;
+   the changed files become selectable, perhaps as a folder tree as in IDEA.
 3. **Auto-refresh:** watch `.git/HEAD`, `.git/refs`, `.git/packed-refs` (polling, as tdash does
    for its config) and reload when they change, e.g. after a commit in another terminal.
 4. **Filter the log:** `/` to filter by text (subject, author, hash); later by author and path,
@@ -58,4 +63,3 @@ describes what is built.
 
 - Should the tree show remote branches that have a local branch of the same name, or hide them
   (as IDEA's "show only my branches" option can)?
-- Where should commit details go on narrow terminals: under the log, or as a full-screen view?

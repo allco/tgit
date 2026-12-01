@@ -9,6 +9,9 @@ import (
 
 	"github.com/charmbracelet/bubbles/spinner"
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
+	"github.com/muesli/termenv"
 )
 
 // run runs a git command in dir for a test's setup, with a fixed identity and dates.
@@ -325,6 +328,181 @@ func TestShow(t *testing.T) {
 	if os.Getenv("TGIT_SHOW") == "" {
 		t.Skip("TGIT_SHOW=1 prints the screen")
 	}
+	m := readyModel(t, filesRepo(t))
+	for _, w := range []int{150, 100} {
+		m.Update(tea.WindowSizeMsg{Width: w, Height: 26})
+		loadSelected(t, m)
+		t.Log("\n" + m.View())
+	}
+}
+
+func TestHelpIsAligned(t *testing.T) {
 	m := readyModel(t, testRepo(t))
-	t.Log("\n" + m.View())
+	m.key("?")
+	col := -1
+	for _, line := range strings.Split(ansi.Strip(m.View()), "\n") {
+		for _, k := range helpKeys {
+			if strings.Contains(line, k[1]) {
+				c := ansi.StringWidth(line[:strings.Index(line, k[1])])
+				if col >= 0 && c != col {
+					t.Fatalf("%q starts at column %d, not %d", k[1], c, col)
+				}
+				col = c
+			}
+		}
+	}
+	if col < 0 {
+		t.Fatal("no keys in the help")
+	}
+}
+
+func write(t *testing.T, dir, name, content string) {
+	t.Helper()
+	p := filepath.Join(dir, name)
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// filesRepo has one commit that adds, changes, renames and deletes files, with a message body.
+func filesRepo(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	run(t, dir, "init", "-q", "-b", "main")
+	write(t, dir, "src/old.go", "package main\n\nfunc a() {}\nfunc b() {}\nfunc c() {}\n")
+	write(t, dir, "change.txt", "one\n")
+	write(t, dir, "gone.txt", "bye\n")
+	run(t, dir, "add", "-A")
+	commit(t, dir, "first")
+	run(t, dir, "mv", "src/old.go", "src/new.go")
+	write(t, dir, "change.txt", "two\n")
+	write(t, dir, "docs/added.md", "# hi\n")
+	run(t, dir, "rm", "-q", "gone.txt")
+	run(t, dir, "add", "-A")
+	run(t, dir, "commit", "-q", "-m", "Rework files\n\nA body that explains why.\nSecond line.")
+	return dir
+}
+
+// loadSelected runs the details load for the log cursor, without the debounce.
+func loadSelected(t *testing.T, m *model) {
+	t.Helper()
+	m.Update(nil) // syncDetails
+	_, cmd := m.Update(detailsWantMsg{m.det.gen})
+	drive(m, cmd)
+	if m.det.d == nil {
+		t.Fatalf("no details; err %v", m.det.err)
+	}
+}
+
+func TestDetails(t *testing.T) {
+	m := readyModel(t, filesRepo(t))
+	m.Update(tea.WindowSizeMsg{Width: 150, Height: 30})
+	loadSelected(t, m)
+	d := m.det.d
+	want := map[string]string{"M": "change.txt", "A": "docs/added.md", "D": "gone.txt", "R": "src/new.go"}
+	if len(d.Files) != 4 {
+		t.Fatalf("files %+v", d.Files)
+	}
+	for _, f := range d.Files {
+		if want[f.Status] != f.Path {
+			t.Errorf("%s %s", f.Status, f.Path)
+		}
+		if f.Status == "R" && f.Old != "src/old.go" {
+			t.Errorf("rename from %q", f.Old)
+		}
+	}
+	v := ansi.Strip(m.View())
+	for _, s := range []string{"Commit " + shortHash(d.Hash), "Rework files", "A body that explains why.",
+		"Ada <ada@example.com>", "Changed files (4)", "R src/new.go ← src/old.go", "D gone.txt"} {
+		if !strings.Contains(v, s) {
+			t.Errorf("no %q in:\n%s", s, v)
+		}
+	}
+	// The details are a third column: the top border has three titles.
+	top := strings.SplitN(v, "\n", 2)[0]
+	if !strings.Contains(top, "Branches") || !strings.Contains(top, "Log:") || !strings.Contains(top, "Commit ") {
+		t.Errorf("top border %q", top)
+	}
+
+	// Moving in the log switches the details; the cache serves the commit seen before.
+	m.focus = focusLog
+	m.key("down")
+	loadSelected(t, m)
+	if m.det.d.Message != "first" {
+		t.Errorf("details of %q", m.det.d.Message)
+	}
+	m.key("up")
+	m.Update(nil)
+	if m.det.d == nil || !strings.HasPrefix(m.det.d.Message, "Rework") {
+		t.Error("the cached details weren't used")
+	}
+}
+
+func TestDetailsUnderLog(t *testing.T) {
+	m := readyModel(t, filesRepo(t))
+	m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
+	loadSelected(t, m)
+	lines := strings.Split(ansi.Strip(m.View()), "\n")
+	ly := m.layout()
+	if ly.side || !strings.Contains(lines[1+ly.logH], "├─ Commit ") {
+		t.Errorf("no details divider at row %d:\n%s", 1+ly.logH, strings.Join(lines, "\n"))
+	}
+	// Scrolling the details with the keys stays within them.
+	m.focus = focusDetails
+	m.key("end")
+	if m.det.offset != max(m.det.lines-ly.detH, 0) {
+		t.Errorf("offset %d of %d lines in %d rows", m.det.offset, m.det.lines, ly.detH)
+	}
+	// Clicking the details focuses them.
+	m.focus = focusLog
+	m.Update(tea.MouseMsg{X: ly.lw + 5, Y: 1 + ly.logH + 2, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress})
+	if m.focus != focusDetails {
+		t.Errorf("focus %d after a click on the details", m.focus)
+	}
+}
+
+func TestMergeDetails(t *testing.T) {
+	m := readyModel(t, testRepo(t))
+	m.log.cursor = 1 // merge feature/a
+	loadSelected(t, m)
+	if len(m.det.d.Parents) != 2 || !strings.Contains(ansi.Strip(strings.Join(detailLines(m.det.d, 60), "\n")), "parents ") {
+		t.Errorf("merge details %+v", m.det.d)
+	}
+}
+
+func TestFocusedBorder(t *testing.T) {
+	lipgloss.SetColorProfile(termenv.ANSI256)
+	defer lipgloss.SetColorProfile(termenv.Ascii)
+	m := readyModel(t, filesRepo(t))
+	m.Update(tea.WindowSizeMsg{Width: 150, Height: 20})
+	hi, lo := focusBorderStyle.Render("│"), borderStyle.Render("│")
+	row := func() string { return strings.Split(m.View(), "\n")[3] }
+	for _, c := range []struct {
+		focus focusPane
+		want  []string // the four verticals of a row, left to right
+	}{
+		{focusBranches, []string{hi, hi, lo, lo}},
+		{focusLog, []string{lo, hi, hi, lo}},
+		{focusDetails, []string{lo, lo, hi, hi}},
+	} {
+		m.focus = c.focus
+		r := row()
+		var got []string
+		for i := 0; i < len(r); {
+			switch {
+			case strings.HasPrefix(r[i:], hi):
+				got, i = append(got, hi), i+len(hi)
+			case strings.HasPrefix(r[i:], lo):
+				got, i = append(got, lo), i+len(lo)
+			default:
+				i++
+			}
+		}
+		if strings.Join(got, ",") != strings.Join(c.want, ",") {
+			t.Errorf("focus %d: borders %q, want %q", c.focus, got, c.want)
+		}
+	}
 }
