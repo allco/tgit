@@ -86,8 +86,8 @@ Options:
 
 The frame has three sides: the branch tree (HEAD, local, remote, tags), the log of the branch
 selected there, and the details of the selected commit (message, changed files). Selecting a
-branch doesn't check it out. tgit looks for a newer release
-at start and once a day; the status line shows one, and u updates (after asking).
+branch doesn't check it out. tgit looks for a newer release at start and once a day; the
+status line shows one, and u updates (after asking).
 
 Keys:
   tab, shift+tab    next / previous side: branches, log, details
