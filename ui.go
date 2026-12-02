@@ -329,7 +329,7 @@ func (m *model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.flash = ""
 		}
 	case tea.KeyMsg:
-		if f := m.editing(); f != nil && (msg.Paste || msg.Type == tea.KeyRunes) {
+		if f := m.editing(); f != nil && !m.upd.Asking() && (msg.Paste || msg.Type == tea.KeyRunes) {
 			f.text += strings.ReplaceAll(string(msg.Runes), "\n", " ")
 			return m, m.filterChanged()
 		}
@@ -481,6 +481,10 @@ func (m *model) key(k string) tea.Cmd {
 	if m.fatal != nil {
 		return tea.Quit
 	}
+	// A filter box takes the letters, u too, unless the updater is asking a question.
+	if f := m.editing(); f != nil && !m.upd.Asking() && !m.splash && !m.help {
+		return m.filterKey(f, k)
+	}
 	if ok, cmd := m.upd.Key(k); ok {
 		return cmd
 	}
@@ -500,9 +504,6 @@ func (m *model) key(k string) tea.Cmd {
 		}
 		m.help = false
 		return nil
-	}
-	if f := m.editing(); f != nil {
-		return m.filterKey(f, k)
 	}
 	switch k {
 	case "q", "ctrl+c":

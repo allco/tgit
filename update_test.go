@@ -238,3 +238,21 @@ func TestBrewInstallDoesNotSelfUpdate(t *testing.T) {
 		t.Errorf("the Homebrew binary changed to %q", b)
 	}
 }
+
+func TestFilterTakesU(t *testing.T) {
+	fakeRelease(t, "v1.3.0", false)
+	m := readyModel(t, testRepo(t))
+	m.upd = newUpdater("tgit", "v1.2.0", false)
+	m.Update(m.upd.checkCmd()())
+	m.focus = focusLog
+	m.key("/")
+	m.key("u")
+	if m.upd.Asking() || m.logF.text != "u" {
+		t.Errorf("u in the filter box: asking %v, text %q", m.upd.Asking(), m.logF.text)
+	}
+	m.key("enter")
+	m.key("u")
+	if !m.upd.Asking() {
+		t.Error("u outside the box doesn't offer the update")
+	}
+}
