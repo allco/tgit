@@ -43,7 +43,7 @@ describes what is built.
 - **Text selection** as in tdash: `m` gives the mouse to the terminal; `m` or `esc` takes it
   back.
 - **Install and update** like tdash: GitHub releases, Homebrew (`allco/tap/tgit`), and the
-  self-update (off for Homebrew installs). Each stable release opens a pull request on the tap.
+  self-update (a Homebrew install only shows a new release, as `brew upgrade tgit`). Each stable release opens a pull request on the tap.
 
 ## 2. Built (v0.1.0)
 

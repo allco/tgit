@@ -138,8 +138,9 @@ one and offers to restart. `tgit --update` does the same from the command line.
   folder (`~/.cache/tgit/update.json` on Linux), so the next start shows it at once.
 - If the binary's folder isn't writable, tgit says so and leaves it alone.
 - `--no-update-check`, or `TGIT_NO_UPDATE_CHECK=1`, turns the check off.
-- A Homebrew install never updates itself (the status line stays quiet and `--update` says
-  so); `brew upgrade tgit` updates it.
+- A Homebrew install never updates itself: it still shows a new release, as
+  `v1.3.0 available · brew upgrade tgit`, but `u` does nothing and `--update` says to run
+  `brew upgrade tgit`.
 
 ## Keys and mouse
 

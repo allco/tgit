@@ -242,8 +242,8 @@ func notWritable(exe string, err error) error {
 }
 
 // brewManaged reports whether the running binary is one Homebrew installed: it resolves to a path
-// in a Cellar. Homebrew then owns updates, so the self-update stays off and --update points to
-// brew upgrade instead.
+// in a Cellar. Homebrew then owns updates: a newer release is still shown, but as "brew upgrade",
+// u does nothing, and --update points to brew upgrade instead.
 func brewManaged() bool {
 	exe, err := exeFn()
 	if err != nil {
@@ -316,6 +316,7 @@ const (
 type updater struct {
 	app, current string
 	off          bool
+	brew         bool // installed with Homebrew: show new releases, but leave updating to brew
 
 	latest  string // a newer release, "" while there is none
 	step    updateStep
@@ -324,10 +325,11 @@ type updater struct {
 }
 
 // newUpdater sets up the updater. It shows a newer release seen by an earlier run right away,
-// and stays off for builds that aren't from a release tag and for Homebrew installs.
+// and stays off for builds that aren't from a release tag. A Homebrew install checks too, but
+// only points to brew upgrade.
 func newUpdater(app, current string, off bool) *updater {
-	u := &updater{app: app, current: current, off: off}
-	if _, ok := parseVersion(current); !ok || brewManaged() {
+	u := &updater{app: app, current: current, off: off, brew: brewManaged()}
+	if _, ok := parseVersion(current); !ok {
 		u.off = true
 	}
 	if !u.off {
@@ -413,7 +415,7 @@ func (u *updater) Key(k string) (handled bool, cmd tea.Cmd) {
 		}
 		return true, nil
 	}
-	if (k == "u" || k == "U") && u.latest != "" && u.step == updIdle {
+	if (k == "u" || k == "U") && u.latest != "" && u.step == updIdle && !u.brew {
 		u.step, u.err = updConfirm, ""
 		return true, nil
 	}
@@ -457,6 +459,8 @@ func (u *updater) Status() (string, bool) {
 		return fmt.Sprintf("updated to %s · restart to use it", u.current), false
 	case u.err != "":
 		return "update failed: " + u.err, true
+	case u.latest != "" && u.brew:
+		return u.latest + " available · brew upgrade " + u.app, false
 	case u.latest != "":
 		return u.latest + " available · u update", false
 	}

@@ -227,8 +227,14 @@ func TestBrewInstallDoesNotSelfUpdate(t *testing.T) {
 	if !brewManaged() {
 		t.Fatal("a symlink into a Cellar isn't seen as a Homebrew install")
 	}
-	if u := newUpdater("tgit", "v1.2.0", false); !u.off {
-		t.Error("the updater is on for a Homebrew install")
+	// It still shows a new release, pointing to brew, and u doesn't install anything.
+	u := newUpdater("tgit", "v1.2.0", false)
+	u.Update(u.checkCmd()())
+	if s, _ := u.Status(); s != "v1.3.0 available · brew upgrade tgit" {
+		t.Errorf("status %q", s)
+	}
+	if ok, _ := u.Key("u"); ok || u.Asking() {
+		t.Error("u offers a self-update to a Homebrew install")
 	}
 	var out strings.Builder
 	if err := updateCLI("tgit", "v1.2.0", strings.NewReader("y\n"), &out); err == nil || !strings.Contains(err.Error(), "brew upgrade tgit") {

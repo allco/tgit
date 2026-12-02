@@ -16,7 +16,8 @@ IntelliJ IDEA / Android Studio. Read [SPEC.md](SPEC.md) for the design and the p
 - Keep SPEC.md and README.md in step with the code, plus the `--help` text in `main.go` and
   `helpKeys` in `ui.go` when keys change.
 - The sibling projects `../tdash` and `../tglab` are the style reference. `update.go`,
-  `update_source.go` and `restart*.go` are shared with them; keep changes portable.
+  `update_source.go` and `restart*.go` are shared with them; keep changes portable. (tgit's
+  `update.go` is ahead: a Homebrew install shows new releases as "brew upgrade".)
 - Keep it simple: the user asked to grow the feature set step by step (SPEC.md §3).
 
 ## How it fits together
