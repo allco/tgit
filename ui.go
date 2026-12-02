@@ -70,6 +70,10 @@ type logMsg struct {
 
 type selectMsg struct{ gen int }
 
+type clearFlashMsg struct{ text string }
+
+const flashFor = 4 * time.Second
+
 type detailsWantMsg struct{ gen int }
 
 type detailsMsg struct {
@@ -100,9 +104,11 @@ type logState struct {
 	loading  bool
 	done     bool // every commit is loaded
 	err      error
-	cursor   int
+	cursor   int // a row of the log as shown (filtered or not)
 	offset   int
-	keepHash string // after a reload, put the cursor back on this commit
+	keepHash string   // after a reload, put the cursor back on this commit
+	match    *matcher // the filter; nil for none
+	view     []int    // with a filter: the indexes in commits of the matching ones
 }
 
 // ---- the model ----
@@ -129,6 +135,9 @@ type model struct {
 	focus  focusPane
 	help   bool
 	err    string // the last error, shown in the status line
+	flash  string // a short note in the status line ("mouse off"), cleared after a while
+
+	treeF, logF filterBox // the filters of the tree and the log
 
 	spinner spinner.Model
 	upd     *updater
@@ -173,7 +182,7 @@ func (m *model) refsCmd() tea.Cmd {
 // showRev switches the log to rev and loads its first page.
 func (m *model) showRev(rev string) tea.Cmd {
 	gen := m.log.gen + 1
-	m.log = logState{rev: rev, gen: gen}
+	m.log = logState{rev: rev, gen: gen, match: m.log.match}
 	return m.loadPage()
 }
 
@@ -199,8 +208,8 @@ func (m *model) loadPage() tea.Cmd {
 // cursors where they were.
 func (m *model) reload() tea.Cmd {
 	keep := ""
-	if m.log.cursor < len(m.log.commits) {
-		keep = m.log.commits[m.log.cursor].Hash
+	if c := m.log.current(); c != nil {
+		keep = c.Hash
 	}
 	m.err = ""
 	m.cache = map[string]*Details{}
@@ -222,8 +231,8 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 // cache, else after the same short pause as the tree, so scrolling the log stays quick.
 func (m *model) syncDetails() tea.Cmd {
 	hash := ""
-	if m.log.cursor < len(m.log.commits) {
-		hash = m.log.commits[m.log.cursor].Hash
+	if c := m.log.current(); c != nil {
+		hash = c.Hash
 	}
 	if hash == m.det.want {
 		return nil
@@ -315,7 +324,15 @@ func (m *model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return m, m.showRev(rev)
 			}
 		}
+	case clearFlashMsg:
+		if m.flash == msg.text {
+			m.flash = ""
+		}
 	case tea.KeyMsg:
+		if f := m.editing(); f != nil && (msg.Paste || msg.Type == tea.KeyRunes) {
+			f.text += strings.ReplaceAll(string(msg.Runes), "\n", " ")
+			return m, m.filterChanged()
+		}
 		return m, m.key(msg.String())
 	case tea.MouseMsg:
 		return m, m.mouse(msg)
@@ -341,15 +358,17 @@ func (m *model) gotLog(msg logMsg) tea.Cmd {
 		l.err, l.done = msg.err, true
 		return nil
 	}
+	from := len(l.commits)
 	for _, c := range msg.commits {
 		row, _ := l.g.add(c)
 		l.commits = append(l.commits, c)
 		l.rows = append(l.rows, row)
 	}
+	l.appendView(from)
 	l.done = len(msg.commits) < pageSize
 	if l.keepHash != "" {
-		for i, c := range l.commits {
-			if c.Hash == l.keepHash {
+		for i := 0; i < l.n(); i++ {
+			if l.commits[l.at(i)].Hash == l.keepHash {
 				l.cursor, l.keepHash = i, ""
 				break
 			}
@@ -359,14 +378,91 @@ func (m *model) gotLog(msg logMsg) tea.Cmd {
 		}
 		l.keepHash = ""
 	}
-	l.cursor = clamp(l.cursor, 0, len(l.commits)-1)
+	l.cursor = clamp(l.cursor, 0, l.n()-1)
 	return m.needMore()
 }
 
-// needMore loads the next page when the log cursor is close to the end of what is loaded.
+// needMore loads the next page when the log cursor is close to the end of what is loaded, and
+// keeps loading while a filter searches (up to filterLimit commits).
 func (m *model) needMore() tea.Cmd {
-	if m.log.cursor >= len(m.log.commits)-loadAhead {
+	l := &m.log
+	if l.cursor >= l.n()-loadAhead || (l.match != nil && len(l.commits) < filterLimit) {
 		return m.loadPage()
+	}
+	return nil
+}
+
+// editing is the filter that has the keyboard, or nil.
+func (m *model) editing() *filterBox {
+	switch {
+	case m.treeF.editing:
+		return &m.treeF
+	case m.logF.editing:
+		return &m.logF
+	}
+	return nil
+}
+
+// filterChanged applies the filters' texts to the tree and the log.
+func (m *model) filterChanged() tea.Cmd {
+	var cmds []tea.Cmd
+	if mt := newMatcher(m.treeF.text); !sameMatcher(mt, m.tree.match) {
+		before := m.tree.rev()
+		m.tree.setFilter(mt)
+		if m.tree.rev() != before {
+			cmds = append(cmds, m.treeMoved())
+		}
+	}
+	if mt := newMatcher(m.logF.text); !sameMatcher(mt, m.log.match) {
+		m.log.setMatch(mt)
+		cmds = append(cmds, m.needMore())
+	}
+	return tea.Batch(cmds...)
+}
+
+func sameMatcher(a, b *matcher) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return a.re.String() == b.re.String()
+}
+
+func (m *model) setFlash(s string) tea.Cmd {
+	m.flash = s
+	return tea.Tick(flashFor, func(time.Time) tea.Msg { return clearFlashMsg{s} })
+}
+
+// toggleMouse gives the mouse to the terminal, so text can be selected, or takes it back.
+func (m *model) toggleMouse() tea.Cmd {
+	m.noMouse = !m.noMouse
+	if m.noMouse {
+		return tea.Batch(tea.DisableMouse, m.setFlash("mouse off: select text with it, m or esc to turn back on"))
+	}
+	return tea.Batch(tea.EnableMouseCellMotion, m.setFlash("mouse on"))
+}
+
+// filterKey handles a key while a filter box has the keyboard.
+func (m *model) filterKey(f *filterBox, k string) tea.Cmd {
+	switch k {
+	case "ctrl+c":
+		return tea.Quit
+	case "enter":
+		f.editing = false
+		return nil
+	case "esc":
+		f.text, f.editing = "", false
+		return m.filterChanged()
+	case "tab", "shift+tab":
+		f.editing = false
+		return m.key(k)
+	case "up", "down", "pgup", "pgdown":
+		if f == &m.treeF {
+			return m.treeKey(k)
+		}
+		return m.logKey(k)
+	}
+	if changed, _ := f.edit(k); changed {
+		return m.filterChanged()
 	}
 	return nil
 }
@@ -396,15 +492,42 @@ func (m *model) key(k string) tea.Cmd {
 		return nil
 	}
 	if m.help {
-		if k == "ctrl+c" {
+		switch k {
+		case "ctrl+c":
 			return tea.Quit
+		case "m": // the mouse toggle works here too, to select the link
+			return m.toggleMouse()
 		}
 		m.help = false
 		return nil
 	}
+	if f := m.editing(); f != nil {
+		return m.filterKey(f, k)
+	}
 	switch k {
 	case "q", "ctrl+c":
 		return tea.Quit
+	case "m":
+		return m.toggleMouse()
+	case "`", "/":
+		switch m.focus {
+		case focusBranches:
+			m.treeF.editing = true
+		case focusLog:
+			m.logF.editing = true
+		}
+		return nil
+	case "esc":
+		switch {
+		case m.noMouse:
+			return m.toggleMouse()
+		case m.focus == focusBranches && m.treeF.text != "":
+			m.treeF.text = ""
+			return m.filterChanged()
+		case m.focus == focusLog && m.logF.text != "":
+			m.logF.text = ""
+			return m.filterChanged()
+		}
 	case "?":
 		m.help = true
 		return nil
@@ -452,7 +575,7 @@ func (m *model) detailsKey(k string) tea.Cmd {
 func (m *model) treeKey(k string) tea.Cmd {
 	t := m.tree
 	before := t.cursor
-	page := max(m.layout().h-1, 1)
+	page := max(m.layout().h-1-boxRows(&m.treeF), 1)
 	switch k {
 	case "up", "k":
 		t.move(-1)
@@ -489,7 +612,7 @@ func (m *model) treeKey(k string) tea.Cmd {
 
 func (m *model) logKey(k string) tea.Cmd {
 	l := &m.log
-	page := max(m.layout().logH-1, 1)
+	page := max(m.layout().logH-1-boxRows(&m.logF), 1)
 	switch k {
 	case "up", "k":
 		l.cursor--
@@ -502,14 +625,22 @@ func (m *model) logKey(k string) tea.Cmd {
 	case "home", "g":
 		l.cursor = 0
 	case "end", "G":
-		l.cursor = len(l.commits) - 1
+		l.cursor = l.n() - 1
 	case "left", "h", "esc":
 		m.focus = focusBranches
 	case "right", "l", "enter":
 		m.focus = focusDetails
 	}
-	l.cursor = clamp(l.cursor, 0, len(l.commits)-1)
+	l.cursor = clamp(l.cursor, 0, l.n()-1)
 	return m.needMore()
+}
+
+// boxRows is 1 when the filter box shows above a list, else 0.
+func boxRows(f *filterBox) int {
+	if f.shown() {
+		return 1
+	}
+	return 0
 }
 
 // ---- mouse ----
@@ -537,13 +668,22 @@ func (m *model) mouse(msg tea.MouseMsg) tea.Cmd {
 				return m.treeMoved()
 			}
 		case focusLog:
-			m.log.cursor = clamp(m.log.cursor+d, 0, len(m.log.commits)-1)
+			m.log.cursor = clamp(m.log.cursor+d, 0, m.log.n()-1)
 			return m.needMore()
 		case focusDetails:
 			m.det.offset = clamp(m.det.offset+d, 0, max(m.det.lines-ly.detH, 0))
 		}
 	case msg.Action == tea.MouseActionPress && msg.Button == tea.MouseButtonLeft:
+		if pane != m.focus {
+			m.treeF.editing, m.logF.editing = false, false
+		}
 		m.focus = pane
+		switch pane {
+		case focusBranches:
+			row -= boxRows(&m.treeF)
+		case focusLog:
+			row -= boxRows(&m.logF)
+		}
 		if row < 0 {
 			return nil
 		}
@@ -558,7 +698,7 @@ func (m *model) mouse(msg tea.MouseMsg) tea.Cmd {
 				return m.treeMoved()
 			}
 		case focusLog:
-			if i := m.log.offset + row; i < len(m.log.commits) {
+			if i := m.log.offset + row; i < m.log.n() {
 				m.log.cursor = i
 				return m.needMore()
 			}
@@ -765,8 +905,19 @@ func scrollTo(offset, cursor, h, n int) int {
 
 func (m *model) treeLines(w, h int) []string {
 	t := m.tree
-	t.offset = scrollTo(t.offset, t.cursor, h, len(t.rows))
 	var lines []string
+	if m.treeF.shown() {
+		info := "enter keep · esc clear"
+		if !m.treeF.editing {
+			info = fmt.Sprintf("%d match", t.matches())
+			if t.matches() != 1 {
+				info += "es"
+			}
+		}
+		lines = append(lines, m.treeF.render(w, info))
+		h--
+	}
+	t.offset = scrollTo(t.offset, t.cursor, h, len(t.rows))
 	for i := t.offset; i < len(t.rows) && i < t.offset+h; i++ {
 		n := t.rows[i]
 		mark := " "
@@ -792,26 +943,28 @@ func (m *model) treeLines(w, h int) []string {
 			}
 			label = dimStyle.Render(arrow) + st.Render(n.label)
 		case nodeRef:
-			label = "  " + refLabel(n)
-		}
-		if i == t.cursor && n.kind == nodeRef && !n.ref.Head {
-			label = "  " + selStyle.Render(n.label) + trackInfo(n.ref)
+			label = "  " + refLabel(n, t.match, i == t.cursor)
 		}
 		lines = append(lines, mark+indent+label)
 	}
 	return lines
 }
 
-// refLabel is a branch or tag in the tree: the checked-out branch is green with a dot.
-func refLabel(n *node) string {
+// refLabel is a branch or tag in the tree: the checked-out branch is green with a dot, the
+// selected one bold, and what the filter matched highlighted.
+func refLabel(n *node, mt *matcher, selected bool) string {
 	r := n.ref
+	spans := shiftSpans(mt.spans(r.Name), len(r.Name)-len(n.label))
+	base := lipgloss.NewStyle()
 	switch {
 	case r.Head:
-		return headStyle.Render("● "+n.label) + trackInfo(r)
+		return headStyle.Render("● ") + highlight(n.label, spans, headStyle) + trackInfo(r)
+	case selected:
+		base = selStyle
 	case r.Kind == refTag:
-		return tagStyle.Render(n.label)
+		base = tagStyle
 	}
-	return n.label + trackInfo(r)
+	return highlight(n.label, spans, base) + trackInfo(r)
 }
 
 // trackInfo is how a local branch stands against its upstream: ↑ahead ↓behind, or gone.
@@ -844,14 +997,37 @@ func (m *model) logTitle() string {
 	case strings.HasPrefix(rev, "refs/tags/"):
 		rev = "tag " + strings.TrimPrefix(rev, "refs/tags/")
 	}
-	n := fmt.Sprintf("%d", len(m.log.commits))
-	if !m.log.done {
-		n += "+"
+	l := &m.log
+	more := ""
+	if !l.done {
+		more = "+"
 	}
-	return "Log: " + rev + " · " + n + " commits"
+	if l.match != nil {
+		s := fmt.Sprintf("Log: %s · %d of %d%s", rev, len(l.view), len(l.commits), more)
+		if l.loading {
+			s += " · searching…"
+		}
+		return s
+	}
+	return fmt.Sprintf("Log: %s · %d%s commits", rev, len(l.commits), more)
 }
 
 func (m *model) logLines(w, h int) []string {
+	l := &m.log
+	var box []string
+	if m.logF.shown() {
+		info := "enter keep · esc clear"
+		if !m.logF.editing {
+			info = fmt.Sprintf("%d of %d", len(l.view), len(l.commits))
+		}
+		box = []string{m.logF.render(w, info)}
+		h--
+	}
+	lines := m.logRows(w, h)
+	return append(box, lines...)
+}
+
+func (m *model) logRows(w, h int) []string {
 	l := &m.log
 	switch {
 	case l.err != nil:
@@ -860,17 +1036,25 @@ func (m *model) logLines(w, h int) []string {
 		return []string{" " + m.spinner.View() + dimStyle.Render("loading…")}
 	case len(l.commits) == 0:
 		return []string{dimStyle.Render(" no commits yet")}
+	case l.n() == 0 && l.loading:
+		return []string{" " + m.spinner.View() + dimStyle.Render("searching…")}
+	case l.n() == 0:
+		return []string{dimStyle.Render(" no matching commits")}
 	}
-	l.offset = scrollTo(l.offset, l.cursor, h, len(l.commits))
-	end := min(l.offset+h, len(l.commits))
+	l.offset = scrollTo(l.offset, l.cursor, h, l.n())
+	end := min(l.offset+h, l.n())
 
 	// Columns: margin, graph, subject (with ref labels), author, date. Narrow panes drop the
-	// author first, then the date.
-	gw := 0
-	for i := l.offset; i < end; i++ {
-		gw = max(gw, len(l.rows[i]))
+	// author first, then the date. Filtered rows aren't next to each other in history, so the
+	// graph shrinks to each commit's dot in its lane color, as in IDEA.
+	gw := 2
+	if l.match == nil {
+		gw = 0
+		for i := l.offset; i < end; i++ {
+			gw = max(gw, len(l.rows[i]))
+		}
+		gw = min(gw+1, max(w/3, 4))
 	}
-	gw = min(gw+1, max(w/3, 4))
 	authorW, dateW := 18, 16
 	if w < 90 {
 		authorW = 0
@@ -883,7 +1067,8 @@ func (m *model) logLines(w, h int) []string {
 
 	var lines []string
 	for i := l.offset; i < end; i++ {
-		c := l.commits[i]
+		ci := l.at(i)
+		c := l.commits[ci]
 		sel := i == l.cursor
 		mark := " "
 		if sel {
@@ -892,11 +1077,16 @@ func (m *model) logLines(w, h int) []string {
 				mark = cursorMark
 			}
 		}
-		subj := c.Subject
+		base := lipgloss.NewStyle()
 		if sel {
-			subj = selStyle.Render(subj)
+			base = selStyle
 		}
-		line := mark + l.rows[i].render(gw) + fit(m.labels(c.Hash)+subj, subjW)
+		subj := highlight(c.Subject, l.match.spans(c.Subject), base)
+		graph := l.rows[ci].render(gw)
+		if l.match != nil {
+			graph = l.rows[ci].dot().render(gw)
+		}
+		line := mark + graph + fit(m.labels(c.Hash)+subj, subjW)
 		if authorW > 0 {
 			line += " " + fit(dimStyle.Render(c.Author), authorW-1)
 		}
@@ -963,13 +1153,22 @@ func (m *model) statusLine() string {
 	case m.head.Detached:
 		left += dimStyle.Render(" at ") + headStyle.Render(shortHash(m.head.Hash))
 	}
-	if m.log.cursor < len(m.log.commits) {
-		c := m.log.commits[m.log.cursor]
+	if c := m.log.current(); c != nil {
 		left += "  " + hashStyle.Render(shortHash(c.Hash))
 	}
-	right := dimStyle.Render("tab next side · ←→ open/close · r refresh · ? help · q quit ")
-	if m.err != "" {
+	hints := "tab next side · ` filter · r refresh · ? help · q quit "
+	if m.editing() != nil {
+		hints = "type to filter · ↑↓ move · enter keep · esc clear "
+	}
+	if m.noMouse {
+		hints = "mouse off · " + hints
+	}
+	right := dimStyle.Render(hints)
+	switch {
+	case m.err != "":
 		right = errStyle.Render(m.err) + " "
+	case m.flash != "":
+		right = lipgloss.NewStyle().Foreground(accent).Render(m.flash) + " "
 	}
 	if upd := m.upd.StatusView(); upd != "" {
 		if m.upd.Asking() {
@@ -992,6 +1191,9 @@ var helpKeys = [][2]string{
 	{"home end  g G", "go to the top / bottom"},
 	{"← →  h l", "close / open a folder; → goes to the log, then to the details; ← back"},
 	{"enter space", "open / close a folder"},
+	{"` /", "filter the tree or the log; a space matches anything"},
+	{"esc", "clear the filter (in the box, or on a filtered list)"},
+	{"m", "mouse off / on: off lets the terminal select text"},
 	{"r", "reload branches and the log"},
 	{"u", "update to a newer release, when the status line shows one"},
 	{"?", "this help"},
@@ -1013,6 +1215,7 @@ func (m *model) helpView() string {
 	body = append(body, "",
 		dimStyle.Render("Selecting a branch shows its log; it doesn't check it out."),
 		dimStyle.Render("Mouse: a click selects (again: opens/closes a folder), the wheel moves."),
+		dimStyle.Render("In the filter box: type, ↑ ↓ move the list, enter keeps the filter."),
 		"",
 		dimStyle.Render(projectURL("tgit")),
 		dimStyle.Render("any key closes this help"))

@@ -193,6 +193,16 @@ func trimRow(row graphRow) graphRow {
 	return row
 }
 
+// dot is the row reduced to its commit's dot, for a filtered log.
+func (r graphRow) dot() graphRow {
+	for _, c := range r {
+		if c.r == '●' {
+			return graphRow{c}
+		}
+	}
+	return graphRow{{'●', -1}}
+}
+
 // String is the row without colors, for tests.
 func (r graphRow) String() string {
 	s := make([]rune, len(r))

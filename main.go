@@ -97,6 +97,10 @@ Keys:
   left/right, h/l   close / open a folder; right goes from a branch to its log, and from
                     the log to the details; left goes back
   enter, space      open / close a folder
+  / or `+"`"+`            filter the tree or the log; a space matches anything (in the box:
+                    type, up/down move the list, enter keeps the filter, esc clears it)
+  esc               clear the filter, or turn the mouse back on
+  m                 mouse off / on; off leaves it to the terminal, so text can be selected
   r                 reload branches and the log
   u                 update to a newer release, when the status line shows one
   ?                 help

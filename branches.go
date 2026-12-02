@@ -32,6 +32,7 @@ type branchTree struct {
 	collapsed map[string]bool // folders the user closed (or that start closed)
 	opened    map[string]bool // folders the user opened that start closed
 	rows      []*node         // the visible nodes, top to bottom
+	match     *matcher        // the filter: only matching branches show, in open folders
 	cursor    int
 	offset    int
 }
@@ -44,6 +45,9 @@ func newBranchTree() *branchTree {
 func startsClosed(path string) bool { return path == "tags" }
 
 func (t *branchTree) isOpen(n *node) bool {
+	if t.match != nil {
+		return true
+	}
 	if startsClosed(n.path) {
 		return t.opened[n.path]
 	}
@@ -144,6 +148,9 @@ func (t *branchTree) flatten() {
 	var walk func(ns []*node, depth int)
 	walk = func(ns []*node, depth int) {
 		for _, n := range ns {
+			if !t.keep(n) {
+				continue
+			}
 			n.depth = depth
 			t.rows = append(t.rows, n)
 			if len(n.children) > 0 && t.isOpen(n) {
@@ -153,6 +160,63 @@ func (t *branchTree) flatten() {
 	}
 	walk(t.root, 0)
 	t.cursor = clamp(t.cursor, 0, len(t.rows)-1)
+}
+
+// keep says whether n shows under the filter: HEAD always, a branch or tag when its name
+// matches, a folder when something in it shows.
+func (t *branchTree) keep(n *node) bool {
+	switch {
+	case t.match == nil || n.kind == nodeHead:
+		return true
+	case n.kind == nodeRef:
+		return t.match.match(n.ref.Name)
+	}
+	for _, c := range n.children {
+		if t.keep(c) {
+			return true
+		}
+	}
+	return false
+}
+
+// setFilter filters the tree with mt (nil: no filter). The cursor stays on its node when that
+// still shows, else it goes to the first matching branch.
+func (t *branchTree) setFilter(mt *matcher) {
+	keep := ""
+	if n := t.current(); n != nil {
+		keep = n.path
+	}
+	t.match = mt
+	t.flatten()
+	for i, n := range t.rows {
+		if n.path == keep {
+			t.cursor = i
+			return
+		}
+	}
+	t.cursor = 0
+	for i, n := range t.rows {
+		if n.kind == nodeRef {
+			t.cursor = i
+			return
+		}
+	}
+}
+
+// matches counts the branches and tags that show.
+func (t *branchTree) matches() int {
+	n := 0
+	var count func(ns []*node)
+	count = func(ns []*node) {
+		for _, c := range ns {
+			if c.kind == nodeRef && t.keep(c) {
+				n++
+			}
+			count(c.children)
+		}
+	}
+	count(t.root)
+	return n
 }
 
 func (t *branchTree) moveTo(path string) bool {

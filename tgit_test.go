@@ -506,3 +506,149 @@ func TestFocusedBorder(t *testing.T) {
 		}
 	}
 }
+
+// typeText sends text as the terminal does: letters as runes, a space as the space key.
+func typeText(m *model, text string) {
+	for _, r := range text {
+		if r == ' ' {
+			drive(m, func() tea.Msg { return tea.KeyMsg{Type: tea.KeySpace, Runes: []rune{' '}} })
+			continue
+		}
+		_, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
+		drive(m, cmd)
+	}
+}
+
+func TestMatcher(t *testing.T) {
+	mt := newMatcher("fe LOG")
+	for s, want := range map[string]bool{
+		"feature/login-fix": true,
+		"FEATURE/Log":       true,
+		"login/feature":     false,
+		"fe":                false,
+	} {
+		if mt.match(s) != want {
+			t.Errorf("%q: %v", s, !want)
+		}
+	}
+	if got := mt.spans("feature/login"); len(got) != 2 || got[0] != [2]int{0, 2} || got[1] != [2]int{8, 11} {
+		t.Errorf("spans %v", got)
+	}
+	if newMatcher("   ") != nil || !(*matcher)(nil).match("x") {
+		t.Error("an empty filter must match everything")
+	}
+	if !newMatcher("a.b").match("a.b") || newMatcher("a.b").match("axb") {
+		t.Error("the filter is not a regular expression")
+	}
+}
+
+func TestTreeFilter(t *testing.T) {
+	m := readyModel(t, testRepo(t))
+	m.key("`")
+	if m.editing() != &m.treeF {
+		t.Fatal("` didn't open the tree's filter")
+	}
+	typeText(m, "fe /a")
+	var rows []string
+	for _, n := range m.tree.rows {
+		rows = append(rows, n.label)
+	}
+	if got := strings.Join(rows, ","); got != "HEAD (main),Local,feature,a,Remote,origin,feature,a" {
+		t.Errorf("filtered tree %s", got)
+	}
+	if n := m.tree.current(); n.kind != nodeRef || n.ref.Name != "feature/a" {
+		t.Errorf("cursor on %s", n.path)
+	}
+	v := ansi.Strip(m.View())
+	if !strings.Contains(v, "/ fe /a") {
+		t.Errorf("no filter box:\n%s", v)
+	}
+	// q goes into the box; enter keeps the filter and gives the keys back to the list.
+	typeText(m, "q")
+	if m.treeF.text != "fe /aq" {
+		t.Errorf("text %q", m.treeF.text)
+	}
+	m.key("backspace")
+	m.key("enter")
+	if m.editing() != nil || m.treeF.text != "fe /a" || !strings.Contains(ansi.Strip(m.View()), "2 matches") {
+		t.Errorf("after enter: editing %v, text %q", m.editing(), m.treeF.text)
+	}
+	// esc on the filtered list clears it.
+	m.key("esc")
+	if m.treeF.shown() || len(m.tree.rows) != 13 {
+		t.Errorf("after esc: %d rows, box %v", len(m.tree.rows), m.treeF.shown())
+	}
+}
+
+func TestLogFilter(t *testing.T) {
+	m := readyModel(t, testRepo(t))
+	m.focus = focusLog
+	m.log.cursor = 2
+	m.key("/")
+	if m.log.cursor != 2 {
+		t.Error("opening the box moved the cursor")
+	}
+	typeText(m, "a 2")
+	if got := strings.Join(subjectsShown(m), ","); got != "a2" {
+		t.Errorf("filtered log %s", got)
+	}
+	typeText(m, "")
+	m.key("ctrl+u")
+	typeText(m, "M")
+	if got := strings.Join(subjectsShown(m), ","); got != "m3 (not pushed),merge feature/a,m2,m1" {
+		t.Errorf("filtered log %s", got)
+	}
+	v := ansi.Strip(m.View())
+	if !strings.Contains(v, "4 of 6") || !strings.Contains(v, "│▌● ") {
+		t.Errorf("view:\n%s", v)
+	}
+	// ↓ in the box moves the list; esc closes the box and shows every commit again, with the
+	// cursor still on its commit.
+	m.key("down")
+	if m.log.current().Subject != "merge feature/a" {
+		t.Errorf("cursor on %q", m.log.current().Subject)
+	}
+	m.key("esc")
+	if m.logF.shown() || m.log.n() != 6 || m.log.current().Subject != "merge feature/a" {
+		t.Errorf("after esc: %d rows, cursor on %q", m.log.n(), m.log.current().Subject)
+	}
+	// The filter stays when another branch is selected.
+	m.key("/")
+	typeText(m, "b")
+	m.key("enter")
+	selectNode(t, m, "ref:refs/heads/feature/b")
+	if got := strings.Join(subjectsShown(m), ","); got != "b1" {
+		t.Errorf("feature/b filtered: %s", got)
+	}
+}
+
+func subjectsShown(m *model) []string {
+	var s []string
+	for i := 0; i < m.log.n(); i++ {
+		s = append(s, m.log.commits[m.log.at(i)].Subject)
+	}
+	return s
+}
+
+func TestFilterKeepsSearching(t *testing.T) {
+	m := readyModel(t, testRepo(t))
+	m.log.done = false // pretend there is more history
+	m.focus = focusLog
+	m.key("/")
+	_, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'x'}})
+	if cmd == nil || !m.log.loading {
+		t.Error("a filter doesn't load more of the log to search it")
+	}
+}
+
+func TestMouseToggle(t *testing.T) {
+	m := readyModel(t, testRepo(t))
+	m.key("m")
+	if !m.noMouse || !strings.Contains(m.statusLine(), "mouse off") {
+		t.Errorf("m: noMouse %v, status %q", m.noMouse, m.statusLine())
+	}
+	m.key("esc")
+	if m.noMouse {
+		t.Error("esc didn't turn the mouse back on")
+	}
+}

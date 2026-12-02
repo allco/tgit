@@ -34,6 +34,14 @@ describes what is built.
   (`●─╮`). Each lane keeps a color.
 - **The log follows the tree after 150 ms** of no movement, so holding `↓` doesn't start a
   `git log` per row. Stale pages (from an older selection) are dropped by a generation number.
+- **Filtering** as Android Studio's speed search, but behind a key so the letter keys stay
+  commands: `` ` `` or `/` opens a one-row box at the top of the tree or the log (hidden
+  otherwise; `` ` `` is a dead key on some layouts, hence `/` too). Typing filters at once; a space
+  is "any characters" (the words match in order), case is ignored. The tree matches full branch
+  names, the log matches subjects only, and keeps loading pages (up to 50,000 commits) while a
+  filter is on. Filtered log rows show only the commit's dot, as IDEA hides the graph.
+- **Text selection** as in tdash: `m` gives the mouse to the terminal; `m` or `esc` takes it
+  back.
 - **Install and update** like tdash: GitHub releases, Homebrew (`allco/tap/tgit`), and the
   self-update (off for Homebrew installs). Each stable release opens a pull request on the tap.
 
@@ -43,6 +51,7 @@ describes what is built.
 - Branch tree: HEAD, Local, Remote (per remote), Tags; `/` folders; ahead/behind and gone.
 - Log of the selected ref with graph, ref labels, author, date; paging; reload with `r`.
 - Details of the selected commit: message, author/committer, hash, parents, changed files.
+- (v0.2.0) Filters on the tree and the log; text selection mode (`m`).
 - Keys, mouse (click, wheel), help overlay, status line, self-update.
 
 ## 3. Proposed next steps, simplest first
@@ -51,8 +60,7 @@ describes what is built.
    the changed files become selectable, perhaps as a folder tree as in IDEA.
 3. **Auto-refresh:** watch `.git/HEAD`, `.git/refs`, `.git/packed-refs` (polling, as tdash does
    for its config) and reload when they change, e.g. after a commit in another terminal.
-4. **Filter the log:** `/` to filter by text (subject, author, hash); later by author and path,
-   as IDEA's filters do.
+4. **More log filters** as IDEA's dropdowns: author, path, date range (git-side).
 5. **"All branches"** toggle: `git log --all` with the full graph.
 6. **Branch actions** from the tree (with a confirm): checkout, new branch from here, rename,
    delete, fetch.

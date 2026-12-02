@@ -88,6 +88,31 @@ quits.
   histories open at once.
 - The status line shows the selected commit's hash.
 
+### Filtering
+
+As in Android Studio, the branch tree and the log can be filtered as you type. Press `` ` `` or
+`/` on the tree or the log: a box opens at the top of that side (the list stays where it was),
+and what you type filters the list at once. Matches are highlighted.
+
+- A space stands for anything: `fe log` matches `feature/login-fix`, but not `login/feature`.
+  Case doesn't matter, and other characters mean themselves.
+- The tree matches the full branch name (`origin/feature/login`), keeps HEAD, and opens the
+  folders of what matches. Its cursor stays on its branch if that still shows, else it goes to
+  the first match, and the log follows.
+- The log matches the commit subject. Filtered rows show only their commit's dot instead of the
+  graph. To search more than the loaded commits, tgit keeps loading the history while a filter is
+  on (up to 50,000 commits); the title shows `12 of 3,500+ · searching…`.
+- In the box, letters (`q` and `r` too) go into the filter, `↑` `↓` and the page keys move the
+  list, `backspace` deletes, `ctrl+u` clears, `enter` keeps the filter and gives the keys back to
+  the list, and `esc` clears it. On a filtered list, `esc` clears it and `` ` `` or `/` edits it.
+- Each side keeps its own filter; the log's stays when you select another branch.
+
+### Selecting text
+
+To select text with the mouse, press `m` (the status line shows "mouse off"), select, and press
+`m` or `esc`. `--no-mouse` starts with the mouse off. Most terminals also select with
+`shift`+drag while tgit has the mouse.
+
 ### The details
 
 - The selected commit's full message, its author and date (and the committer, when someone
@@ -126,6 +151,9 @@ one and offers to restart. `tgit --update` does the same from the command line.
 | `home` `end` / `g` `G` | go to the top / bottom |
 | `←` `→` / `h` `l` | close / open a folder; `→` goes from a branch to its log, and from the log to the details; `←` goes back |
 | `enter` / `space` | open / close a folder; on a branch, go to its log |
+| `` ` `` / `/` | filter the tree or the log (see Filtering) |
+| `esc` | clear the filter, or turn the mouse back on |
+| `m` | mouse off / on; off leaves the mouse to the terminal, so you can select text |
 | `r` | reload the branches and the log |
 | `u` | update to a newer release, when the status line shows one |
 | `?` | help |
@@ -148,6 +176,7 @@ TGIT_SHOW=1 go test -run TestShow -v .   # prints the screen for a test reposito
 | `git.go` | running git, finding the repository, reading refs and the log |
 | `graph.go` | the commit graph: lanes, laid out page by page |
 | `branches.go` | the branch tree: building it from refs, folders, the cursor |
+| `filter.go` | the filter: matching (a space is a wildcard), highlighting, the box, the filtered log |
 | `details.go` | a commit's details: `git show` for the message and the changed files, and their lines |
 | `ui.go` | the Bubble Tea app: loading, keys, mouse, the layout and frame, the log columns, the status line, help |
 | `splash.go` | the start-up splash and the logo |

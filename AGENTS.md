@@ -25,6 +25,12 @@ IntelliJ IDEA / Android Studio. Read [SPEC.md](SPEC.md) for the design and the p
 - `graph.go`: `graph.add` lays out one commit at a time and keeps lane state, so pages append.
 - `branches.go`: `branchTree.set` rebuilds from refs and keeps open folders and the cursor (by
   node path). Tags start closed (`startsClosed`).
+- `filter.go`: `matcher` (words in order, `.*?` between, case-insensitive; groups give the
+  highlight spans), `filterBox` (text, editing), and the filtered log: `logState.cursor` and
+  `offset` are rows **as shown**; use `l.n()`, `l.at(i)`, `l.current()`, never index `commits`
+  with the cursor. `branchTree.match` hides what doesn't match (`keep`) and forces folders open.
+  While a filter box is editing, `key` sends every key to `filterKey`; typed runes and pastes
+  come in through `Update` (`tea.KeyRunes`).
 - `details.go`: `loadDetails` (two `git show` calls) and `detailLines` (rendering).
 - `ui.go`: messages `repoMsg` → `refsMsg` → `logMsg`; `Update` wraps `update` and then calls
   `syncDetails`, which notices a new log cursor and loads its details (debounced, cached). The log has a `gen`; `showRev` bumps it, and
