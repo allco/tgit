@@ -84,26 +84,39 @@ Options:
                     show this help
   --version         print the version
 
-The frame has three sides: the branch tree (HEAD, local, remote, tags), the log of the branch
-selected there, and the details of the selected commit (message, changed files). Selecting a
-branch doesn't check it out. tgit looks for a newer release at start and once a day; the
-status line shows one, and u updates (after asking).
+The frame has these sides: the branch tree (HEAD, local, remote, tags), the log of the branch
+selected there, the commit side (the message and people, over the changed files as a tree) and
+the diff of the selected file. Wide terminals (130 columns and more) put the commit side right
+of the log and the diff under all three; narrower ones put the commit side under the log, with
+the diff as its other tab (enter on a file, esc back). When the log shows the checked-out branch
+or HEAD and the work tree has changes, its first row is "Uncommitted changes": its files are
+grouped as staged, unstaged and untracked, each with its diff. tgit only reads; it changes
+nothing in the repository. Selecting a branch doesn't check it out. tgit looks for a newer
+release at start and once a day; the status line shows one, and u updates (after asking).
 
 Keys:
-  tab, shift+tab    next / previous side: branches, log, details
-  up/down, k/j      move; the log follows the tree, the details follow the log
+  tab, shift+tab    next / previous side: branches, log, files, diff
+  up/down, k/j      move; the log follows the tree, the files the log, the diff the files;
+                    in the diff, scroll
   pgup/pgdn         move by a page
   home/end, g/G     go to the top / bottom
-  left/right, h/l   close / open a folder; right goes from a branch to its log, and from
-                    the log to the details; left goes back
-  enter, space      open / close a folder
+  left/right, h/l   close / open a folder; right goes on from a branch to the log, the files
+                    and the diff; left goes back
+  enter, space      open / close a folder; on a file, show its diff (esc goes back)
+  H                 go to HEAD: select the checked-out branch, show its log and put the cursor
+                    on the uncommitted changes (or the newest commit)
+  n, p              next / previous file (in the files and in the diff)
+  ], [              next / previous hunk (in the diff)
+  w                 wrap long lines in the diff, or cut them
+  z                 show the diff full screen / bring the other sides back
   / or `+"`"+`            filter the tree or the log; a space matches anything (in the box:
                     type, up/down move the list, enter keeps the filter, esc clears it)
   esc               clear the filter, or turn the mouse back on
   m                 mouse off / on; off leaves it to the terminal, so text can be selected
   < >, =            shrink / grow the focused side (or drag a border); = resets the sizes
-                    (details under the log: the log and details change the split's height)
-  r                 reload branches and the log
+                    (the diff and the log change the height of the split between them)
+  + -               in the files: grow / shrink them against the commit info above them
+  r                 reload branches, the log and the uncommitted changes
   u                 update to a newer release, when the status line shows one
   ?                 help
   q, ctrl+c         quit

@@ -1663,7 +1663,13 @@ func (m *model) statusLine() string {
 	} else if m.log.onWip() {
 		left += "  " + dimStyle.Render("uncommitted")
 	}
-	hints := "tab next side · ` filter · r refresh · ? help · q quit "
+	hints := "tab next side · ` filter · H head · r refresh · ? help · q quit "
+	switch m.focus {
+	case focusFiles:
+		hints = "tab next side · enter diff · n p file · H head · ? help · q quit "
+	case focusDiff:
+		hints = "n p file · ] [ hunk · w wrap · z zoom · esc back · ? help · q quit "
+	}
 	if m.editing() != nil {
 		hints = "type to filter · ↑↓ move · enter keep · esc clear "
 	}
@@ -1692,17 +1698,23 @@ func (m *model) statusLine() string {
 }
 
 var helpKeys = [][2]string{
-	{"tab shift+tab", "next / previous side: branches, log, details"},
-	{"↑ ↓  k j", "move; the log follows the tree, the details follow the log"},
+	{"tab shift+tab", "next / previous side: branches, log, files, diff"},
+	{"↑ ↓  k j", "move; the log follows the tree, the files the log, the diff the files; in the diff, scroll"},
 	{"pgup pgdn", "move by a page"},
 	{"home end  g G", "go to the top / bottom"},
-	{"← →  h l", "close / open a folder; → goes to the log, then to the details; ← back"},
-	{"enter space", "open / close a folder"},
+	{"← →  h l", "close / open a folder; → goes on to the log, the files, the diff; ← back"},
+	{"enter space", "open / close a folder; on a file, show its diff; esc goes back"},
+	{"H", "go to HEAD: the checked-out branch, on the uncommitted changes (or the newest commit)"},
+	{"n p", "next / previous file (in the files and in the diff)"},
+	{"] [", "next / previous hunk (in the diff)"},
+	{"w", "wrap long lines in the diff, or cut them"},
+	{"z", "show the diff full screen / bring the other sides back"},
 	{"` /", "filter the tree or the log; a space matches anything"},
 	{"esc", "clear the filter (in the box, or on a filtered list)"},
 	{"m", "mouse off / on: off lets the terminal select text"},
 	{"< >  =", "shrink / grow the focused side (the border can be dragged); = resets the sizes"},
-	{"r", "reload branches and the log"},
+	{"+ -", "in the files: grow / shrink them against the commit info above"},
+	{"r", "reload branches, the log and the uncommitted changes"},
 	{"u", "update to a newer release, when the status line shows one"},
 	{"?", "this help"},
 	{"q  ctrl+c", "quit"},
@@ -1721,7 +1733,7 @@ func (m *model) helpView() string {
 		body = append(body, keyStyle.Render(fit(k[0], keyW))+"  "+k[1])
 	}
 	body = append(body, "",
-		dimStyle.Render("Selecting a branch shows its log; it doesn't check it out."),
+		dimStyle.Render("Selecting a branch shows its log; it doesn't check it out. Nothing here changes the repository."),
 		dimStyle.Render("Mouse: a click selects (again: opens/closes a folder), the wheel moves."),
 		dimStyle.Render("In the filter box: type, ↑ ↓ move the list, enter keeps the filter."),
 		"",

@@ -19,13 +19,37 @@ describes what is built.
   quits (exit code 1, the reason on stderr).
 - **Selected ≠ checked out.** The tree cursor selects what the log shows. The checked-out branch
   has its own mark (green, `●`) wherever the cursor is. Checking out will be an explicit action.
-- **One frame:** the tree, the log and the details are sides of one bordered frame with shared
-  dividers, as in Android Studio, so it reads as one tool: the tree drives the log, the log
-  drives the details. From 130 columns the details are a third column (IDEA's place for them);
-  below that they sit under the log. The focused side's border and title are orange.
+- **One frame:** the sides are panes of one bordered frame with shared dividers, as in Android
+  Studio, so it reads as one tool: the tree drives the log, the log drives the commit side, the
+  files drive the diff. Each pane is a rectangle; the frame computes every border cell's glyph
+  from the lines that meet there (so T-junctions are right in every layout) and highlights what
+  touches the focused pane. The focused side's border and title are orange.
+- **Layout:** from 130 columns (and enough rows) a top row of Branches | Log | Commit (about 40%
+  of the height) and the Diff full width under it. The Commit pane is the Info (message, people,
+  hashes) over the Files tree. Below 130 columns the Commit side sits under the log, and that
+  area has two tabs: Commit (Info over Files) and Diff. Focusing the Diff (enter on a file)
+  shows its tab; esc goes back. There is one wide layout: the 130–149 column "medium" case is
+  the same layout with narrower columns, since the commit pane is already clamped there.
+  `tab` goes Branches, Log, Files, Diff; the Info is not a stop (it scrolls with the wheel).
+  `z` maximises the Diff.
 - **Details** come from `git show` (`-s` with a NUL-separated format for the message and people;
   `--name-status -z -M --diff-merges=first-parent` for the files). They load 150 ms after the
   log cursor stops and are cached by hash until `r`.
+- **The diff of a file** is `git show --format= -M --diff-merges=first-parent -p <commit> -- <paths>`
+  (both paths of a rename), loaded 150 ms after the Files cursor stops and cached by request. Git's
+  output is read through a size cap (1 MiB, 40,000 lines) and stopped there, with a "truncated"
+  note; text is cleaned of control characters. Rows are cut for the width once and only the
+  visible ones are styled, with the colour applied after the cut so escapes are never split.
+- **Uncommitted changes** are a fake first row of the log (`◌`, dim italics), only when the log
+  shows HEAD or the checked-out branch and `git status --porcelain=v1 -z -uall` has entries.
+  The row is a real row for the cursor (`logState.n/at/current` account for it; `at` is -1 on it
+  and `current` is nil) and a filter hides it unless it matches. Its Files are Staged, Unstaged
+  and Untracked groups (empty groups are left out; a file changed twice is in two); diffs are
+  `git diff --cached`, `git diff`, and for untracked files the file read by tgit and shown as
+  additions. The status is read with the refs, on `r`, and when the terminal reports that it got
+  the focus back (bubbletea's focus reporting). Read only.
+- **`H`** goes to HEAD: selects the checked-out branch (or the HEAD node), shows its log, clears
+  the filters and puts the cursor on the first row.
 - **The log** of a selection is `git log --topo-order <ref>` (only that branch's history), read
   500 commits at a time. The graph is laid out by tgit itself (not `git log --graph`), so rows
   can be colored and selected and the layout continues across pages.
@@ -52,27 +76,30 @@ describes what is built.
   first log page is loaded; `q`/`ctrl+c` quit. "not a git repository" and "git not installed" on the splash.
 - Branch tree: HEAD, Local, Remote (per remote), Tags; `/` folders; ahead/behind and gone.
 - Log of the selected ref with graph, ref labels, author, date; paging; reload with `r`.
-- Details of the selected commit: message, author/committer, hash, parents, changed files.
+- Details of the selected commit: message, author/committer, hash, parents (Info); changed files
+  as a folder tree (Files); the colored diff of the selected file (Diff; `n`/`p` files, `]`/`[`
+  hunks, `w` wrap, `z` maximise); the uncommitted changes as a first log row; `H` for HEAD.
 - (v0.2.0) Filters on the tree and the log; text selection mode (`m`).
 - Resizable sides: `<` / `>` shrink / grow the focused side by 2 columns, `=` resets; dragging a border
-  with the mouse does the same. With the details under the log, `<` / `>` on the log or the details move the
-  horizontal split by 2 rows (log `>` grows the log, details `>` grows the details), and the border can be
-  dragged; `=` resets that too. Minimums: branches 16, log 40 wide (30 when the details are under it) and 5 rows,
-  details 24 wide and 4 rows; re-clamped on every layout, so a resize of the terminal keeps them. Per session, not saved
-  (tgit keeps no settings).
+  with the mouse does the same. The horizontal split above the Diff (or, below 130 columns, between the log and
+  the commit side) moves by 2 rows with `<` / `>` on the Diff, the log or the Files, and by dragging its border;
+  `+` / `-` on the Files and dragging the border between Info and Files move that split. `=` resets all of them.
+  Minimums: branches 16, log 40 wide (30 when the commit side is under it) and 5 rows, commit side 24 wide and
+  6 rows (2 for the info and 2 for the files, when split), the row of sides above the diff 7 rows and the diff 5;
+  re-clamped on every layout, so a resize of the terminal keeps them. Per session, not saved (tgit keeps no
+  settings).
 - Keys, mouse (click, wheel), help overlay, status line, self-update.
 
 ## 3. Proposed next steps, simplest first
 
-1. **Diff of a file** in the selected commit (`git show <commit> -- <file>`), colored, scrollable;
-   the changed files become selectable, perhaps as a folder tree as in IDEA.
+1. **Diff polish:** intra-line (word) highlighting, side-by-side view, line numbers.
 3. **Auto-refresh:** watch `.git/HEAD`, `.git/refs`, `.git/packed-refs` (polling, as tdash does
    for its config) and reload when they change, e.g. after a commit in another terminal.
 4. **More log filters** as IDEA's dropdowns: author, path, date range (git-side).
 5. **"All branches"** toggle: `git log --all` with the full graph.
 6. **Branch actions** from the tree (with a confirm): checkout, new branch from here, rename,
    delete, fetch.
-7. **Local changes:** the working tree status, stage / unstage, commit.
+7. **Local changes:** stage / unstage and commit (the read-only view of them is built).
 8. Later: push / pull, cherry-pick, revert, reset, rebase, stash, blame.
 
 ## 4. Open questions

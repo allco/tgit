@@ -2,30 +2,35 @@
 
 A git client in your terminal, modelled on the Git log of IntelliJ IDEA and Android Studio. Run it
 in a repository: the branch tree is on the left, the log of the branch you select there is next to
-it with the commit graph, and the details of the selected commit (its message and changed files)
-are on the right. Selecting a branch shows its history; it doesn't check it out.
+it with the commit graph, and on the right the selected commit: its message and people over the
+files it changed, as a tree. Under all of them is the diff of the selected file. Selecting a branch
+shows its history; it doesn't check it out. tgit only reads: it never changes the repository.
 
 ```
-╭─ Branches ──────────┬─ Log: main · 6 commits ─────────────────────┬─ Commit 9c1e0a7f ─────────╮
-│   HEAD (main)       │▌●   [main] Rework files         Jan 2 11:00 │ Rework files              │
-│ ▾ Local             │ ●─╮ [origin/main] merge feature Jan 2 11:00 │                           │
-│   ▾ feature         │ │ ● [feature/a] a2              Jan 2 11:00 │ A body that explains why. │
-│       a             │ │ ● a1                          Jan 2 11:00 │                           │
-│       b             │ ● │ m2                          Jan 2 11:00 │ Ada <ada@example.com>     │
-│▌    ● main ↑1       │ ●─╯ <v1.0> m1                   Jan 2 11:00 │ Jan 2, 2026 11:00         │
-│ ▾ Remote            │                                             │ commit 9c1e0a7f           │
-│   ▾ origin          │                                             │ parent 5333ba30           │
-│ ▸ Tags              │                                             │                           │
-│                     │                                             │ Changed files (3)         │
-│                     │                                             │ M change.txt              │
-│                     │                                             │ A docs/added.md           │
-│                     │                                             │ R src/new.go ← src/old.go │
-╰─────────────────────┴─────────────────────────────────────────────┴───────────────────────────╯
- tgit demo on main  9c1e0a7f              tab next side · ←→ open/close · r refresh · ? help
+╭─ Branches ──────────┬─ Log: main · 6 commits ──────────────────┬─ Commit 9c1e0a7f ─────────╮
+│   HEAD (main)       │▌◌ Uncommitted changes (2 files)          │ Rework files              │
+│ ▾ Local             │ ●   [main] Rework files      Jan 2 11:00 │                           │
+│   ▾ feature         │ ●─╮ merge feature            Jan 2 11:00 │ A body that explains why. │
+│       a             │ │ ● [feature/a] a2           Jan 2 11:00 │ Ada <ada@example.com>     │
+│▌    ● main ↑1       │ │ ● a1                       Jan 2 11:00 ├─ Files (3) ───────────────┤
+│ ▸ Tags              │ ● │ m2                       Jan 2 11:00 │ ▾ src                     │
+│                     │ ●─╯ <v1.0> m1                Jan 2 11:00 │▌  R new.go ← src/old.go   │
+│                     │                                          │ M change.txt              │
+├─ Diff: src/new.go ──┴──────────────────────────────────────────┴───────────────────────────┤
+│ diff --git a/src/old.go b/src/new.go                                                       │
+│ similarity index 85%                                                                       │
+│ rename from src/old.go                                                                     │
+│ @@ -1,3 +1,3 @@                                                                            │
+│  package main                                                                              │
+│ -func a() {}                                                                               │
+│ +func b() {}                                                                               │
+╰────────────────────────────────────────────────────────────────────────────────────────────╯
+ tgit demo on main  9c1e0a7f                      tab next side · ←→ open/close · r refresh · ? help
 ```
 
-The focused side has an orange border and title. On terminals narrower than 130 columns the
-details sit under the log instead of beside it.
+The focused side has an orange border and title. The sides tab goes through are the branches, the
+log, the files and the diff. Under 130 columns the commit side sits under the log instead of
+beside it, and the diff is its other tab: `enter` on a file shows it, `esc` goes back.
 
 The design, including what isn't built yet, is in [SPEC.md](SPEC.md).
 
@@ -114,16 +119,56 @@ To select text with the mouse, press `m` (the status line shows "mouse off"), se
 `m` or `esc`. `--no-mouse` starts with the mouse off. Most terminals also select with
 `shift`+drag while tgit has the mouse.
 
-### The details
+### The commit: info and files
 
-- The selected commit's full message, its author and date (and the committer, when someone
-  else committed it or later), its hash and parents, and the files it changed: `A` added, `M`
-  modified, `D` deleted, `R` renamed (with the old path), `C` copied, `T` type changed. A merge
-  is compared with its first parent, as IDEA does.
+- **Info**: the selected commit's full message, its author and date (and the committer, when
+  someone else committed it or later), its hash and parents. Long messages scroll with the wheel.
+- **Files**: what the commit changed, as a tree of folders (`▾` open, `▸` closed; a chain of
+  folders with one child each is one row, like `src/main/java`). Every file has its status:
+  `A` added, `M` modified, `D` deleted, `R` renamed (with the old path), `C` copied, `T` type
+  changed. A merge is compared with its first parent, as IDEA does. `→`, `←`, `enter` and
+  `space` open and close folders, and `n` / `p` jump to the next / previous file.
 - They load a moment after the log cursor stops, and are kept, so going back to a commit is
-  instant. `r` drops them.
-- Long messages scroll: focus the details (`tab`, `→` from the log, or a click) and use the
-  arrows, page keys, `home` and `end`.
+  instant. `r` drops them. The divider between the info and the files can be dragged, or moved
+  with `+` / `-` while the files are focused.
+
+### The diff
+
+The diff of the file selected in the files, from `git show` (a merge against its first parent).
+It follows the files cursor, a moment after it stops, and is kept like the details. Added lines
+are green and removed ones red, with a faint tint to the edge; hunk headers (`@@`) are cyan and
+the `diff --git` / `index` / `---` / `+++` lines dim.
+
+- `↑` `↓` `k` `j`, the page keys, `g` / `G` and the wheel scroll. `]` / `[` jump to the next /
+  previous hunk, `n` / `p` to the next / previous file (the files cursor moves too), `w` wraps
+  long lines instead of cutting them.
+- `z` shows the diff on the whole screen, and brings the other sides back. `<` `>` move the
+  split between the diff and what is above it; so does dragging its border.
+- A binary file shows "binary file". A diff is loaded up to 1 MiB (or 40,000 lines); past that
+  it says "diff truncated", so a huge generated file never freezes tgit.
+
+### Uncommitted changes
+
+When the log shows the checked-out branch (or `HEAD`, which is also the detached commit) and the
+work tree has changes, the log's first row is `◌ Uncommitted changes (N files)`, in dim italics,
+as if it were a commit on top. It isn't shown for any other branch, tag or commit, or when the
+work tree is clean, and a log filter hides it unless it matches. Selecting it shows:
+
+- **Info**: the branch (or the detached commit) and how many files are staged, unstaged and
+  untracked.
+- **Files**: three groups, **Staged**, **Unstaged** and **Untracked**, each a tree with its count.
+  A file changed in the index and again in the work tree is in both groups; renames and deletions
+  show as in a commit.
+- **Diff**: staged files are `git diff --cached`, unstaged ones `git diff`, an untracked file is
+  shown as all additions (or "binary file").
+
+`r` refreshes it, and so does the terminal getting the focus back (when the terminal reports
+that), so changes made in your editor show up when you come back. The selection stays on its
+commit when the row appears or goes. This view is read only: nothing is staged or committed.
+
+`H` goes to HEAD: it selects the checked-out branch (or the `HEAD` row when detached) in the
+tree, shows its log, clears the filters, and puts the cursor on the uncommitted changes, or on
+the newest commit when there are none.
 
 ### Updates
 
@@ -147,23 +192,31 @@ one and offers to restart. `tgit --update` does the same from the command line.
 
 | Key | Action |
 |---|---|
-| `tab` / `shift+tab` | next / previous side: branches, log, details |
-| `↑` `↓` / `k` `j` | move; the log follows the tree, the details follow the log; in the details, scroll |
+| `tab` / `shift+tab` | next / previous side: branches, log, files, diff |
+| `↑` `↓` / `k` `j` | move; the log follows the tree, the files the log, the diff the files; in the diff, scroll |
 | `pgup` `pgdn` | move by a page |
 | `home` `end` / `g` `G` | go to the top / bottom |
-| `←` `→` / `h` `l` | close / open a folder; `→` goes from a branch to its log, and from the log to the details; `←` goes back |
-| `enter` / `space` | open / close a folder; on a branch, go to its log |
+| `←` `→` / `h` `l` | close / open a folder; `→` goes on from a branch to the log, the files and the diff; `←` goes back |
+| `enter` / `space` | open / close a folder; on a branch, go to its log; on a file, show its diff (`esc` goes back) |
+| `H` | go to HEAD: the checked-out branch, with the cursor on the uncommitted changes (or the newest commit) |
+| `n` `p` | next / previous file, in the files and in the diff |
+| `]` `[` | next / previous hunk, in the diff |
+| `w` | wrap long lines in the diff, or cut them |
+| `z` | show the diff full screen / bring the other sides back |
 | `` ` `` / `/` | filter the tree or the log (see Filtering) |
-| `esc` | clear the filter, or turn the mouse back on |
+| `esc` | clear the filter, or turn the mouse back on; in the diff and the files, go back one side |
 | `m` | mouse off / on; off leaves the mouse to the terminal, so you can select text |
-| `<` `>` / `=` | shrink / grow the focused side (branches, details on the right; the log takes from them); `=` resets the sizes. With the details under the log (narrower than 130 columns) `<` `>` on the log or the details move the horizontal split by 2 rows. Sizes last for the session |
-| `r` | reload the branches and the log |
+| `<` `>` / `=` | shrink / grow the focused side: the branches, or the commit side on the right (the log takes from it). The diff and the log (the log and the commit side, under 130 columns) move the horizontal split by 2 rows. `=` resets the sizes. Sizes last for the session |
+| `+` `-` | in the files: grow / shrink them against the commit info above them |
+| `r` | reload the branches, the log and the uncommitted changes |
 | `u` | update to a newer release, when the status line shows one |
 | `?` | help |
 | `q` / `ctrl+c` | quit |
 
-Mouse: a click focuses a side and selects a row (a second click opens or closes a folder), and
-the wheel moves through the side it is over. Drag the border between two sides to resize them, the horizontal one between the log and the details too.
+Mouse: a click focuses a side and selects a row (a second click opens or closes a folder, or shows
+a file's diff), and the wheel moves through the side it is over. Drag the border between two sides
+to resize them: the vertical ones, the horizontal one above the diff (or between the log and the
+commit side, when that is under the log) and the one between the commit info and the files.
 
 ## Development
 
@@ -180,8 +233,11 @@ TGIT_SHOW=1 go test -run TestShow -v .   # prints the screen for a test reposito
 | `graph.go` | the commit graph: lanes, laid out page by page |
 | `branches.go` | the branch tree: building it from refs, folders, the cursor |
 | `filter.go` | the filter: matching (a space is a wildcard), highlighting, the box, the filtered log |
-| `details.go` | a commit's details: `git show` for the message and the changed files, and their lines |
-| `ui.go` | the Bubble Tea app: loading, keys, mouse, the layout and frame, the log columns, the status line, help |
+| `details.go` | a commit's details: `git show` for the message and the changed files, and the info lines |
+| `files.go` | the changed-files tree: folders, joined chains, groups, the cursor |
+| `diff.go` | the diff side: loading and caching, cutting into rows, colours, scrolling keys |
+| `status.go` | `git status` (the uncommitted changes) and the per-file `git show` / `git diff` |
+| `ui.go` | the Bubble Tea app: loading, keys, mouse, the layout (panes and shared borders), the log columns, the uncommitted row, the status line, help |
 | `splash.go` | the start-up splash and the logo |
 | `update.go`, `update_source.go`, `restart*.go` | the update check and self-update (shared with tdash and tglab) |
 | `scripts/build.sh`, `scripts/install.sh` | build with the version from `git describe`; install into `~/bin` |
