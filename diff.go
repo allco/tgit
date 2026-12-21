@@ -35,6 +35,7 @@ type diffState struct {
 	offset  int  // the first row shown
 	rows    int  // rows in the last render, to clamp the scroll
 	wrap    bool // long lines wrap instead of being cut
+	anchor  int  // after a mode switch: the new-file line to put at the top once the diff is here
 	view    *diffRows
 }
 
@@ -218,7 +219,7 @@ func (m *model) wantDiff() (diffReq, bool) {
 	if f == nil || d == nil {
 		return diffReq{}, false
 	}
-	req := diffReq{kind: f.dk, path: f.file.Path, old: f.file.Old}
+	req := diffReq{kind: f.dk, path: f.file.Path, old: f.file.Old, full: m.diffFull}
 	if d.Wip == nil {
 		req.kind, req.hash = diffCommit, d.Hash
 	}
@@ -249,6 +250,15 @@ func (m *model) syncDiff() tea.Cmd {
 	return tea.Tick(selectDelay, func(time.Time) tea.Msg { return diffWantMsg{gen} })
 }
 
+// loadDiffCmd loads the diff that is wanted.
+func (m *model) loadDiffCmd() tea.Cmd {
+	root, req := m.root, m.diff.req
+	return func() tea.Msg {
+		res, err := loadFileDiff(root, req)
+		return diffMsg{req.key(), res, err}
+	}
+}
+
 // diffCacheMax is how many diffs are kept; the cache starts over when it is full.
 const diffCacheMax = 100
 
@@ -256,11 +266,7 @@ func (m *model) diffUpdate(msg tea.Msg) (tea.Cmd, bool) {
 	switch msg := msg.(type) {
 	case diffWantMsg:
 		if msg.gen == m.diff.gen && m.diff.want != "" {
-			root, req := m.root, m.diff.req
-			return func() tea.Msg {
-				res, err := loadFileDiff(root, req)
-				return diffMsg{req.key(), res, err}
-			}, true
+			return m.loadDiffCmd(), true
 		}
 		return nil, true
 	case diffMsg:
@@ -272,6 +278,7 @@ func (m *model) diffUpdate(msg tea.Msg) (tea.Cmd, bool) {
 		}
 		if msg.key == m.diff.want {
 			m.diff.res, m.diff.err, m.diff.loading = msg.res, msg.err, false
+			m.applyAnchor()
 		}
 		return nil, true
 	}
@@ -283,6 +290,13 @@ func (m *model) diffTitle(ly layout) string {
 	t := "Diff"
 	if m.diff.want != "" {
 		t += ": " + clean(m.diff.req.path)
+	}
+	if m.diff.want != "" {
+		if m.diffFull {
+			t += " · whole file"
+		} else {
+			t += " · changes"
+		}
 	}
 	if m.diff.wrap {
 		t += " · wrap"
@@ -407,10 +421,16 @@ func (m *model) diffKey(k string) tea.Cmd {
 		m.files.step(-1)
 	case "]", "[":
 		if v := m.diffView(ly.diffW); v != nil {
-			d.offset = nextHunk(v.hunks, d.offset, k == "]")
+			jumps := v.hunks
+			if m.diffFull { // one hunk: jump between the runs of changed lines
+				jumps = v.runs
+			}
+			d.offset = nextHunk(jumps, d.offset, k == "]")
 		}
 	case "w":
 		m.toggleWrap(ly.diffW)
+	case "f":
+		return m.toggleFull(ly.diffW)
 	}
 	d.offset = clamp(d.offset, 0, max(d.rows-ly.diffH, 0))
 	return nil
@@ -451,4 +471,66 @@ func (m *model) toggleWrap(w int) {
 			}
 		}
 	}
+}
+
+// topLine is the line of the new file at the top of the pane (the first one at or under it that
+// has a number), or 0 at the very top, where the headers are.
+func (m *model) topLine(w int) int {
+	d := &m.diff
+	v := m.diffView(w)
+	if v == nil || d.offset <= 0 {
+		return 0
+	}
+	for _, r := range v.rows[min(d.offset, len(v.rows)):] {
+		if r.new > 0 {
+			return r.new
+		}
+	}
+	return 0
+}
+
+// applyAnchor scrolls the diff to the line left in anchor by a mode switch, once it is loaded.
+func (m *model) applyAnchor() {
+	d := &m.diff
+	a := d.anchor
+	d.anchor = 0
+	if a == 0 || d.res == nil {
+		return
+	}
+	v := m.diffView(m.layout().diffW)
+	if v == nil {
+		return
+	}
+	d.offset = len(v.rows)
+	for i, r := range v.rows {
+		if r.new >= a {
+			d.offset = i
+			// the removed lines just above belong to it
+			for d.offset > 0 && v.rows[d.offset-1].kind == rowDel {
+				d.offset--
+			}
+			break
+		}
+	}
+}
+
+// toggleFull switches between the changes with their context and the whole file, staying at the
+// same line of the file. The other mode is cached on its own; when it isn't, it loads at once.
+func (m *model) toggleFull(w int) tea.Cmd {
+	if m.diff.want == "" {
+		return nil
+	}
+	top := m.topLine(w)
+	m.diffFull = !m.diffFull
+	m.diff.want = "" // wantDiff has another key now
+	cmd := m.syncDiff()
+	m.diff.anchor = top
+	if m.diff.res != nil {
+		m.applyAnchor()
+		return nil
+	}
+	if cmd != nil && m.diff.loading {
+		return m.loadDiffCmd() // the pending tick would only add a pause
+	}
+	return cmd
 }

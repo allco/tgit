@@ -135,30 +135,31 @@ type model struct {
 	splashFor     time.Duration // the least time the splash stays up
 	refsLoaded    bool
 
-	refs   []Ref
-	head   Head
-	status *Status // the uncommitted changes (nil when none)
-	statRv int     // bumped when the status changes
-	byHash map[string][]*Ref
-	tree   *branchTree
-	log    logState
-	selGen int
-	det    detState
-	files  *fileTree
-	filesD *Details // the details the files tree was built from
-	diff   diffState
-	dcache map[string]*diffResult // diffs already loaded, by request; cleared on reload
-	zoom   bool                   // the diff fills the screen
-	cache  map[string]*Details    // details already loaded, by hash; cleared on reload
-	focus  focusPane
-	bwSet  int // branches width chosen by the user, 0 = automatic
-	dwSet  int // width of the commit side (when on the right) chosen by the user, 0 = automatic
-	lhSet  int // log height (when the commit side is under it) chosen by the user, 0 = automatic
-	ihSet  int // height of the info part of the commit side chosen by the user, 0 = automatic
-	drag   int // border being dragged with the mouse: 0 none, 1 branches|log, 2 log|commit, 3 log/commit (horizontal), 4 info/files
-	help   bool
-	err    string // the last error, shown in the status line
-	flash  string // a short note in the status line ("mouse off"), cleared after a while
+	refs     []Ref
+	head     Head
+	status   *Status // the uncommitted changes (nil when none)
+	statRv   int     // bumped when the status changes
+	byHash   map[string][]*Ref
+	tree     *branchTree
+	log      logState
+	selGen   int
+	det      detState
+	files    *fileTree
+	filesD   *Details // the details the files tree was built from
+	diff     diffState
+	dcache   map[string]*diffResult // diffs already loaded, by request; cleared on reload
+	zoom     bool                   // the diff fills the screen
+	diffFull bool                   // the diff shows the whole file, not only the changes
+	cache    map[string]*Details    // details already loaded, by hash; cleared on reload
+	focus    focusPane
+	bwSet    int // branches width chosen by the user, 0 = automatic
+	dwSet    int // width of the commit side (when on the right) chosen by the user, 0 = automatic
+	lhSet    int // log height (when the commit side is under it) chosen by the user, 0 = automatic
+	ihSet    int // height of the info part of the commit side chosen by the user, 0 = automatic
+	drag     int // border being dragged with the mouse: 0 none, 1 branches|log, 2 log|commit, 3 log/commit (horizontal), 4 info/files
+	help     bool
+	err      string // the last error, shown in the status line
+	flash    string // a short note in the status line ("mouse off"), cleared after a while
 
 	treeF, logF filterBox // the filters of the tree and the log
 
@@ -1668,7 +1669,7 @@ func (m *model) statusLine() string {
 	case focusFiles:
 		hints = "tab next side · enter diff · n p file · H head · ? help · q quit "
 	case focusDiff:
-		hints = "n p file · ] [ hunk · w wrap · z zoom · esc back · ? help · q quit "
+		hints = "n p file · ] [ hunk · w wrap · f whole file · z zoom · esc back · ? help · q quit "
 	}
 	if m.editing() != nil {
 		hints = "type to filter · ↑↓ move · enter keep · esc clear "
@@ -1708,6 +1709,7 @@ var helpKeys = [][2]string{
 	{"n p", "next / previous file (in the files and in the diff)"},
 	{"] [", "next / previous hunk (in the diff)"},
 	{"w", "wrap long lines in the diff, or cut them"},
+	{"f", "the diff shows the whole file, or only the changes"},
 	{"z", "show the diff full screen / bring the other sides back"},
 	{"` /", "filter the tree or the log; a space matches anything"},
 	{"esc", "clear the filter (in the box, or on a filtered list)"},

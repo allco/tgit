@@ -1,6 +1,9 @@
 package main
 
 import (
+	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -376,5 +379,215 @@ func TestGutterAlignedAndWrapped(t *testing.T) {
 	b := buildRows(&diffResult{Lines: []string{"diff --git a/x b/x", binaryNote}}, 30, false)
 	if b.gw != 0 || b.gutterW() != 1 {
 		t.Errorf("binary gutter %d", b.gw)
+	}
+}
+
+// changed is the +/- lines of a diff, without their file headers.
+func changed(res *diffResult) []string {
+	var out []string
+	in := false
+	for _, l := range res.Lines {
+		if strings.HasPrefix(l, "@@") {
+			in = true
+		} else if in && (strings.HasPrefix(l, "+") || strings.HasPrefix(l, "-")) {
+			out = append(out, l)
+		}
+	}
+	return out
+}
+
+func TestWholeFileDiff(t *testing.T) {
+	dir := hunksRepo(t)
+	head := strings.TrimSpace(run(t, dir, "rev-parse", "HEAD"))
+	req := diffReq{kind: diffCommit, hash: head, path: "a.txt"}
+	few, err := loadFileDiff(dir, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.full = true
+	all, err := loadFileDiff(dir, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(all.Lines) <= len(few.Lines) || strings.Join(changed(all), "\n") != strings.Join(changed(few), "\n") {
+		t.Errorf("changes only %d lines, whole file %d", len(few.Lines), len(all.Lines))
+	}
+	if req.key() == (diffReq{kind: diffCommit, hash: head, path: "a.txt"}).key() {
+		t.Error("both modes share a cache key")
+	}
+	// the whole file in one hunk, numbered from 1 to 60
+	v := buildRows(all, 100, false)
+	if len(v.hunks) != 1 || len(v.runs) != 2 {
+		t.Errorf("hunks %v runs %v", v.hunks, v.runs)
+	}
+	last := v.rows[len(v.rows)-1]
+	if last.new != 60 || last.old != 60 {
+		t.Errorf("last row %+v", last)
+	}
+}
+
+func TestWholeFileWorkTree(t *testing.T) {
+	dir := hunksRepo(t)
+	b, _ := os.ReadFile(filepath.Join(dir, "a.txt"))
+	write(t, dir, "a.txt", strings.Replace(string(b), "line", "LINE", 1)) // unstaged
+	write(t, dir, "b.txt", "b3\n")
+	run(t, dir, "add", "b.txt")
+	for _, k := range []diffKind{diffUnstaged, diffStaged} {
+		p := "a.txt"
+		if k == diffStaged {
+			p = "b.txt"
+		}
+		few, _ := loadFileDiff(dir, diffReq{kind: k, path: p})
+		all, _ := loadFileDiff(dir, diffReq{kind: k, path: p, full: true})
+		if strings.Join(changed(few), "|") != strings.Join(changed(all), "|") || len(changed(all)) == 0 {
+			t.Errorf("kind %d: %v vs %v", k, changed(few), changed(all))
+		}
+		if k == diffUnstaged && len(all.Lines) <= len(few.Lines) {
+			t.Errorf("unstaged: whole file %d lines, changes %d", len(all.Lines), len(few.Lines))
+		}
+	}
+}
+
+func TestNoNewlineNumbers(t *testing.T) {
+	dir := t.TempDir()
+	run(t, dir, "init", "-q", "-b", "main")
+	write(t, dir, "n.txt", "one\ntwo")
+	run(t, dir, "add", "-A")
+	commit(t, dir, "first")
+	write(t, dir, "n.txt", "one\ntwo\nthree")
+	run(t, dir, "add", "-A")
+	commit(t, dir, "second")
+	head := strings.TrimSpace(run(t, dir, "rev-parse", "HEAD"))
+	res, err := loadFileDiff(dir, diffReq{kind: diffCommit, hash: head, path: "n.txt", full: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	v := buildRows(res, 60, false)
+	var got []string
+	for _, r := range v.rows {
+		if r.kind == rowNote {
+			got = append(got, "note")
+			if r.old != 0 || r.new != 0 {
+				t.Errorf("a note with numbers: %+v", r)
+			}
+		} else if r.old > 0 || r.new > 0 {
+			got = append(got, fmt.Sprintf("%d/%d", r.old, r.new))
+		}
+	}
+	// one(1/1), -two (2/0), note, +two (0/2), note... then +three (0/3), note
+	if s := strings.Join(got, " "); s != "1/1 2/0 note 0/2 0/3 note" {
+		t.Errorf("numbers %s\n%s", s, strings.Join(res.Lines, "\n"))
+	}
+}
+
+func TestMergeFirstParentNumbers(t *testing.T) {
+	dir := t.TempDir()
+	run(t, dir, "init", "-q", "-b", "main")
+	write(t, dir, "m.txt", "1\n2\n3\n")
+	run(t, dir, "add", "-A")
+	commit(t, dir, "base")
+	run(t, dir, "checkout", "-q", "-b", "side")
+	write(t, dir, "s.txt", "side\n")
+	write(t, dir, "m.txt", "1\n2\n3\n4\n5\n")
+	run(t, dir, "add", "-A")
+	commit(t, dir, "side")
+	run(t, dir, "checkout", "-q", "main")
+	write(t, dir, "o.txt", "other\n")
+	run(t, dir, "add", "-A")
+	commit(t, dir, "other")
+	run(t, dir, "merge", "-q", "--no-ff", "-m", "merge", "side")
+	head := strings.TrimSpace(run(t, dir, "rev-parse", "HEAD"))
+	res, err := loadFileDiff(dir, diffReq{kind: diffCommit, hash: head, path: "m.txt"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	o, n := lineNumbers(res.Lines)
+	var adds []int
+	for i, l := range res.Lines {
+		if strings.HasPrefix(l, "+4") || strings.HasPrefix(l, "+5") {
+			adds = append(adds, n[i])
+			if o[i] != 0 {
+				t.Errorf("old number on an addition: %d", o[i])
+			}
+		}
+	}
+	if len(adds) != 2 || adds[0] != 4 || adds[1] != 5 {
+		t.Errorf("added lines numbered %v\n%s", adds, strings.Join(res.Lines, "\n"))
+	}
+}
+
+func TestToggleFull(t *testing.T) {
+	m := readyModel(t, hunksRepo(t))
+	m.Update(tea.WindowSizeMsg{Width: 160, Height: 18})
+	loadSelected(t, m)
+	loadDiffNow(t, m)
+	m.focus = focusDiff
+	ly := m.layout()
+	few := m.diff.res
+	if !strings.Contains(ansi.Strip(m.View()), "· changes") {
+		t.Error("no mode in the title")
+	}
+	_ = m.View()
+	m.key("end")
+	top := m.topLine(ly.diffW)
+	if top < 2 {
+		t.Fatalf("top line %d at offset %d", top, m.diff.offset)
+	}
+	cmd := m.key("f")
+	if !m.diffFull || m.diff.res != nil || !m.diff.loading || cmd == nil {
+		t.Fatalf("toggled: full %v res %v loading %v cmd %v", m.diffFull, m.diff.res != nil, m.diff.loading, cmd != nil)
+	}
+	drive(m, cmd)
+	if m.diff.res == nil || len(m.diff.res.Lines) <= len(few.Lines) {
+		t.Fatalf("whole file not loaded")
+	}
+	if !strings.Contains(ansi.Strip(m.View()), "· whole file") {
+		t.Error("no mode in the title")
+	}
+	// scroll anchoring: the same line of the file is at the top
+	if got := m.topLine(ly.diffW); got != top {
+		t.Errorf("top line %d after toggling, was %d", got, top)
+	}
+	// ] [ jump between runs of changed lines in the one hunk
+	v := m.diffView(ly.diffW)
+	if len(v.hunks) != 1 || len(v.runs) != 2 {
+		t.Fatalf("hunks %v runs %v", v.hunks, v.runs)
+	}
+	m.key("g")
+	m.key("]")
+	_ = m.View()
+	want := min(v.runs[0], max(m.diff.rows-ly.diffH, 0))
+	if m.diff.offset != want {
+		t.Errorf("] -> %d, want %d (runs %v)", m.diff.offset, want, v.runs)
+	}
+	m.key("]")
+	want = min(v.runs[1], max(m.diff.rows-ly.diffH, 0))
+	if m.diff.offset != want {
+		t.Errorf("] again -> %d, want %d", m.diff.offset, want)
+	}
+	m.key("[")
+	if m.diff.offset != min(v.runs[0], max(m.diff.rows-ly.diffH, 0)) {
+		t.Errorf("[ -> %d", m.diff.offset)
+	}
+	// the mode stays for the next file, and the other mode of this file is cached
+	m.key("n")
+	loadDiffNow(t, m)
+	if !m.diffFull || m.diff.req.path != "b.txt" || !m.diff.req.full {
+		t.Errorf("mode lost on n: %+v", m.diff.req)
+	}
+	m.key("p")
+	if cmd := m.syncDiff(); cmd != nil || m.diff.res == nil {
+		t.Error("whole file of a.txt not cached")
+	}
+	// back to the changes: cached, so at once, near the same line
+	top = m.topLine(ly.diffW)
+	if cmd := m.key("f"); cmd != nil || m.diff.res != few {
+		t.Errorf("changes-only not served from the cache (cmd %v)", cmd != nil)
+	}
+	if m.diffFull || strings.Contains(ansi.Strip(m.View()), "whole file") {
+		t.Error("still whole file")
+	}
+	if got := m.topLine(ly.diffW); top > 0 && got < top-3 {
+		t.Errorf("top line %d, was %d", got, top)
 	}
 }
