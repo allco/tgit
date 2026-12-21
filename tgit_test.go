@@ -768,3 +768,14 @@ func TestShowSplash(t *testing.T) {
 	m.Update(repoMsg{root, err})
 	fmt.Println(m.View())
 }
+
+func TestClean(t *testing.T) {
+	in := "a\tb\r\nc\x1b[31m d\u200e\u202e e\u2028f"
+	want := "a    b\nc[31m d e" + "f"
+	if got := clean(in); got != want {
+		t.Fatalf("clean = %q, want %q", got, want)
+	}
+	if clean("plain ✓ текст") != "plain ✓ текст" {
+		t.Fatal("clean changed ordinary text")
+	}
+}

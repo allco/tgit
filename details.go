@@ -66,13 +66,13 @@ func parseDetails(out string) (*Details, error) {
 	return &Details{
 		Hash:      f[0],
 		Parents:   strings.Fields(f[1]),
-		Author:    f[2],
+		Author:    clean(f[2]),
 		Email:     f[3],
 		Time:      time.Unix(at, 0),
-		Committer: f[5],
+		Committer: clean(f[5]),
 		CEmail:    f[6],
 		CTime:     time.Unix(ct, 0),
-		Message:   strings.TrimRight(f[8], "\n"),
+		Message:   clean(strings.TrimRight(f[8], "\n")),
 	}, nil
 }
 

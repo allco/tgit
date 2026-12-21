@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 )
 
 const gitTimeout = 30 * time.Second
@@ -214,11 +215,42 @@ func parseLog(out string) []Commit {
 		commits = append(commits, Commit{
 			Hash:    f[0],
 			Parents: strings.Fields(f[1]),
-			Author:  f[2],
+			Author:  clean(f[2]),
 			Email:   f[3],
 			Time:    time.Unix(secs, 0),
-			Subject: f[5],
+			Subject: clean(f[5]),
 		})
 	}
 	return commits
+}
+
+// clean makes text from git safe to draw: a terminal acts on control characters (tab, CR, ESC)
+// and on invisible format characters (zero-width and bidi marks), and lays the line out
+// differently from the width we count, which shifts or garbles the rest of the screen. Tabs
+// become spaces, newlines stay, and the other control and format characters go.
+func clean(s string) string {
+	ok := true
+	for _, r := range s {
+		if r != '\n' && (r < ' ' || r == 0x7f || unicode.Is(unicode.Cf, r) || unicode.Is(unicode.Cc, r) || r == '\u2028' || r == '\u2029') {
+			ok = false
+			break
+		}
+	}
+	if ok {
+		return s
+	}
+	var b strings.Builder
+	for _, r := range s {
+		switch {
+		case r == '\n':
+			b.WriteRune(r)
+		case r == '\t':
+			b.WriteString("    ")
+		case r < ' ', r == 0x7f, r == '\u2028', r == '\u2029', unicode.Is(unicode.Cc, r), unicode.Is(unicode.Cf, r):
+			// dropped
+		default:
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
 }
