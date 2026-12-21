@@ -67,9 +67,10 @@ tgit --help              # also --usage and -h
 tgit --version
 ```
 
-On start, a splash shows while the branches and the first page of the log load (at least 1.2
-seconds, at most 3). Any key skips it. Outside a git repository the splash says so, and any key
-quits.
+On start, a splash shows while the repository opens, the branches and tags are read and the first
+page of the log loads. It lists the steps, ticks off the finished ones and shows the current one
+with a spinner. It stays up for at least 600 ms, and longer while loading goes on. `q` or `ctrl+c`
+quits from it. Outside a git repository the splash says so, and any key quits.
 
 ### The branch tree
 

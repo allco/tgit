@@ -47,7 +47,9 @@ describes what is built.
 
 ## 2. Built (v0.1.0)
 
-- Splash; "not a git repository" and "git not installed" on the splash.
+- Splash with the loading steps ("Opening repository…", "Reading branches and tags…", "Reading commit log…"),
+  ticked off as they finish; up for at least 600 ms (`splashMin`, per model `splashFor`) and until the
+  first log page is loaded; `q`/`ctrl+c` quit. "not a git repository" and "git not installed" on the splash.
 - Branch tree: HEAD, Local, Remote (per remote), Tags; `/` folders; ahead/behind and gone.
 - Log of the selected ref with graph, ref labels, author, date; paging; reload with `r`.
 - Details of the selected commit: message, author/committer, hash, parents, changed files.
