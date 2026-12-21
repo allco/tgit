@@ -142,7 +142,7 @@ func (m *model) replaceLog() tea.Cmd {
 		return nil
 	}
 	l.gen++
-	l.loading, l.replacing = false, true
+	l.loading, l.replacing, l.fromWip = false, true, l.onWip()
 	root, rev, gen := m.root, l.rev, l.gen
 	count := clamp(len(l.commits), pageSize, replaceMax)
 	return func() tea.Msg {
@@ -163,7 +163,9 @@ func (m *model) gotReplacement(msg logMsg) tea.Cmd {
 		return nil
 	}
 	keep, rel := "", l.cursor-l.offset
-	if c := l.current(); c != nil {
+	if l.fromWip { // on the uncommitted changes: stay on the top row, whatever it is now
+		l.cursor, l.offset, l.fromWip = 0, 0, false
+	} else if c := l.current(); c != nil {
 		keep = c.Hash
 	}
 	l.commits, l.rows, l.view, l.g = nil, nil, nil, graph{}

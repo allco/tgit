@@ -117,6 +117,7 @@ type logState struct {
 	err       error
 	cursor    int // a row of the log as shown (filtered or not)
 	offset    int
+	fromWip   bool     // the quiet reload started with the cursor on the uncommitted changes
 	replacing bool     // a quiet reload is loading: its commits take the place of these
 	keepHash  string   // after a reload, put the cursor back on this commit
 	match     *matcher // the filter; nil for none
