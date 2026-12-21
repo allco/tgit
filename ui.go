@@ -136,7 +136,8 @@ type model struct {
 	focus  focusPane
 	bwSet  int // branches width chosen by the user, 0 = automatic
 	dwSet  int // details width (when on the right) chosen by the user, 0 = automatic
-	drag   int // border being dragged with the mouse: 0 none, 1 branches|log, 2 log|details
+	lhSet  int // log height (when the details are under it) chosen by the user, 0 = automatic
+	drag   int // border being dragged with the mouse: 0 none, 1 branches|log, 2 log|details, 3 log/details (horizontal)
 	help   bool
 	err    string // the last error, shown in the status line
 	flash  string // a short note in the status line ("mouse off"), cleared after a while
@@ -548,7 +549,7 @@ func (m *model) key(k string) tea.Cmd {
 		m.resizeFocused(resizeStep)
 		return nil
 	case "=":
-		m.bwSet, m.dwSet = 0, 0
+		m.bwSet, m.dwSet, m.lhSet = 0, 0, 0
 		return nil
 	}
 	switch m.focus {
@@ -771,6 +772,9 @@ func (m *model) layout() layout {
 	ly.rw = m.width - bw - 2
 	ly.dw = ly.rw
 	ly.logH = max(ly.h*11/20, 1)
+	if m.lhSet > 0 && ly.h >= minLogH+minDetH+1 {
+		ly.logH = clamp(m.lhSet, minLogH, ly.h-1-minDetH)
+	}
 	ly.detH = max(ly.h-ly.logH-1, 0)
 	return ly
 }
@@ -807,21 +811,26 @@ const (
 	minDetailsW = 24 // inner width of the details, when on the right
 	minLogW     = 40 // inner width of the log, when the details are on the right
 	minLogUnder = 30 // the same, when the details are under it
+	minLogH     = 5  // rows of the log, when the details are under it
+	minDetH     = 4  // rows of the details, when they are under the log
 )
 
 // resizeFocused grows (d>0) or shrinks the focused side: the branches or the details by d columns;
-// the log by taking from the details (on the right) or from the branches.
+// the log by taking from the details (on the right) or from the branches. With the details under the
+// log, the log and the details change the height of the split instead: d rows.
 func (m *model) resizeFocused(d int) {
 	ly := m.layout()
 	switch {
+	case m.focus == focusLog && !ly.side:
+		m.lhSet = ly.logH + d
+	case m.focus == focusDetails && !ly.side:
+		m.lhSet = ly.logH - d
 	case m.focus == focusBranches:
 		m.bwSet = ly.lw + 1 + d
 	case m.focus == focusDetails && ly.side:
 		m.dwSet = ly.dw + d
 	case m.focus == focusLog && ly.side:
 		m.dwSet = ly.dw - d
-	case m.focus == focusLog:
-		m.bwSet = ly.lw + 1 - d
 	}
 }
 
@@ -844,6 +853,8 @@ func (m *model) dragBorder(msg tea.MouseMsg, ly layout) bool {
 			m.drag = 1
 		case ly.side && msg.X == ly.lw+2+ly.rw:
 			m.drag = 2
+		case !ly.side && msg.X > ly.lw+1 && msg.X < m.width-1 && msg.Y-1 == ly.logH:
+			m.drag = 3
 		}
 		return m.drag != 0
 	case tea.MouseActionMotion:
@@ -852,6 +863,8 @@ func (m *model) dragBorder(msg tea.MouseMsg, ly layout) bool {
 			m.bwSet = msg.X
 		case 2:
 			m.dwSet = m.width - 2 - msg.X
+		case 3:
+			m.lhSet = max(msg.Y-1, 1)
 		}
 		return m.drag != 0
 	case tea.MouseActionRelease:
@@ -1288,7 +1301,7 @@ var helpKeys = [][2]string{
 	{"` /", "filter the tree or the log; a space matches anything"},
 	{"esc", "clear the filter (in the box, or on a filtered list)"},
 	{"m", "mouse off / on: off lets the terminal select text"},
-	{"< >  =", "shrink / grow the focused side (the border can be dragged); = resets the widths"},
+	{"< >  =", "shrink / grow the focused side (the border can be dragged); = resets the sizes"},
 	{"r", "reload branches and the log"},
 	{"u", "update to a newer release, when the status line shows one"},
 	{"?", "this help"},
