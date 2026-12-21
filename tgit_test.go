@@ -886,3 +886,98 @@ func TestResizeByDrag(t *testing.T) {
 		t.Fatalf("drag details: dw %d, want %d", g.dw, ly.dw+4)
 	}
 }
+
+func TestResizeHeightKeys(t *testing.T) {
+	m := resizeModel(t, 100)
+	auto := m.layout()
+	if auto.side {
+		t.Fatal("expected details under the log")
+	}
+	m.focus = focusLog
+	m.key(">")
+	if g := m.layout(); g.logH != auto.logH+resizeStep || g.logH+1+g.detH != g.h {
+		t.Fatalf("log grow: %+v, was %+v", g, auto)
+	}
+	m.key("<")
+	m.key("<")
+	if g := m.layout(); g.logH != auto.logH-resizeStep {
+		t.Fatalf("log shrink: %+v", g)
+	}
+	m.key("=")
+	m.focus = focusDetails
+	m.key(">")
+	if g := m.layout(); g.detH != auto.detH+resizeStep {
+		t.Fatalf("details grow: %+v, was %+v", g, auto)
+	}
+	m.key("=")
+	if g := m.layout(); g != auto {
+		t.Fatalf("reset: %+v, want %+v", g, auto)
+	}
+	m.focus = focusBranches // still widths
+	m.key(">")
+	if g := m.layout(); g.lw != auto.lw+resizeStep || g.logH != auto.logH {
+		t.Fatalf("branches: %+v", g)
+	}
+}
+
+func TestResizeHeightMinimumsAndReclamp(t *testing.T) {
+	m := resizeModel(t, 100)
+	m.focus = focusLog
+	for i := 0; i < 100; i++ {
+		m.key("<")
+	}
+	if g := m.layout(); g.logH != minLogH {
+		t.Fatalf("log min: %d", g.logH)
+	}
+	for i := 0; i < 100; i++ {
+		m.key(">")
+	}
+	if g := m.layout(); g.detH != minDetH {
+		t.Fatalf("details min: %d", g.detH)
+	}
+	m.Update(tea.WindowSizeMsg{Width: 100, Height: 16}) // re-clamped, nothing negative
+	if g := m.layout(); g.logH < minLogH || g.detH < minDetH || g.logH+1+g.detH != g.h {
+		t.Fatalf("after resize: %+v", g)
+	}
+	m.Update(tea.WindowSizeMsg{Width: 100, Height: 8}) // too short for the minimums: automatic split
+	if g := m.layout(); g.logH < 1 || g.logH+1+g.detH != g.h {
+		t.Fatalf("tiny: %+v", g)
+	}
+}
+
+func TestResizeHeightByDrag(t *testing.T) {
+	m := resizeModel(t, 100)
+	ly := m.layout()
+	y := ly.logH + 1 // screen row of the horizontal border
+	x := ly.lw + 5
+	m.Update(tea.MouseMsg{X: x, Y: y, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress})
+	m.Update(tea.MouseMsg{X: x, Y: y + 3, Button: tea.MouseButtonLeft, Action: tea.MouseActionMotion})
+	m.Update(tea.MouseMsg{X: x, Y: y + 3, Button: tea.MouseButtonLeft, Action: tea.MouseActionRelease})
+	if g := m.layout(); g.logH != ly.logH+3 || m.drag != 0 {
+		t.Fatalf("drag: logH %d, want %d", g.logH, ly.logH+3)
+	}
+	// a press elsewhere does not start a drag
+	m.Update(tea.MouseMsg{X: x, Y: 2, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress})
+	if m.drag != 0 {
+		t.Fatal("drag started off the border")
+	}
+	// dragging far up stops at the minimum
+	y = m.layout().logH + 1
+	m.Update(tea.MouseMsg{X: x, Y: y, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress})
+	m.Update(tea.MouseMsg{X: x, Y: 1, Button: tea.MouseButtonLeft, Action: tea.MouseActionMotion})
+	m.Update(tea.MouseMsg{X: x, Y: 1, Button: tea.MouseButtonLeft, Action: tea.MouseActionRelease})
+	if g := m.layout(); g.logH != minLogH {
+		t.Fatalf("drag up: %d", g.logH)
+	}
+}
+
+func TestShowNarrow(t *testing.T) {
+	if os.Getenv("TGIT_SHOW") == "" {
+		t.Skip()
+	}
+	m := resizeModel(t, 100)
+	m.focus = focusLog
+	m.key(">")
+	m.key(">")
+	fmt.Println(m.View())
+}
