@@ -222,3 +222,60 @@ func TestWipStaleDiffIsReloaded(t *testing.T) {
 		t.Errorf("stale diff:\n%s", d)
 	}
 }
+
+func TestGoHead(t *testing.T) {
+	dir := dirtyRepo(t)
+	run(t, dir, "branch", "feature/a", "HEAD~1")
+	run(t, dir, "tag", "v1.0", "HEAD~1")
+	m := wipModel(t, dir, 160, 45)
+	// wander off: another branch, a commit down the log, a filter in each box
+	selectNode(t, m, "ref:refs/heads/feature/a")
+	m.focus = focusLog
+	m.key("down")
+	m.key("down")
+	m.treeF.text = "feature"
+	m.logF.text = "a"
+	m.filterChanged()
+	m.focus = focusBranches
+	drive(m, m.key("H"))
+	if n := m.tree.current(); n == nil || n.path != "ref:refs/heads/main" || m.log.rev != "refs/heads/main" {
+		t.Errorf("tree on %+v, log of %s", m.tree.current(), m.log.rev)
+	}
+	if m.treeF.text != "" || m.logF.text != "" || m.log.match != nil || m.tree.match != nil {
+		t.Error("filters kept")
+	}
+	if !m.log.onWip() || m.log.cursor != 0 || m.focus != focusBranches {
+		t.Errorf("cursor %d on wip %v, focus %d", m.log.cursor, m.log.onWip(), m.focus)
+	}
+	// already there, cursor further down: only the cursor goes back
+	m.focus = focusLog
+	m.key("end")
+	gen := m.log.gen
+	drive(m, m.key("H"))
+	if m.log.gen != gen || m.log.cursor != 0 {
+		t.Errorf("same log: gen %d -> %d, cursor %d", gen, m.log.gen, m.log.cursor)
+	}
+	// a clean tree: the top commit
+	run(t, dir, "add", "-A")
+	commit(t, dir, "everything")
+	drive(m, m.key("r"))
+	selectNode(t, m, "ref:refs/tags/v1.0")
+	drive(m, m.key("H"))
+	if m.log.wipRow() || m.log.cursor != 0 || m.log.current() == nil || m.log.current().Subject != "everything" {
+		t.Errorf("clean: cursor %d current %+v", m.log.cursor, m.log.current())
+	}
+}
+
+func TestGoHeadDetached(t *testing.T) {
+	dir := filesRepo(t)
+	run(t, dir, "checkout", "-q", "--detach", "HEAD~1")
+	m := wipModel(t, dir, 160, 45)
+	selectNode(t, m, "ref:refs/heads/main")
+	drive(m, m.key("H"))
+	if n := m.tree.current(); n == nil || n.kind != nodeHead || m.log.rev != "HEAD" || m.log.cursor != 0 {
+		t.Errorf("tree on %+v, log of %s at %d", m.tree.current(), m.log.rev, m.log.cursor)
+	}
+	if m.log.current() == nil || m.log.current().Subject != "first" {
+		t.Errorf("top commit %+v", m.log.current())
+	}
+}

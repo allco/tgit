@@ -583,6 +583,31 @@ func (m *model) filterKey(f *filterBox, k string) tea.Cmd {
 	return nil
 }
 
+// goHead selects what is checked out, the branch or the detached commit, in the tree, shows its
+// log, and puts the cursor on the top row: the uncommitted changes when there are some, else the
+// newest commit. Filters would hide rows, so they are cleared.
+func (m *model) goHead() tea.Cmd {
+	var cmds []tea.Cmd
+	if m.treeF.text != "" || m.logF.text != "" {
+		m.treeF, m.logF = filterBox{}, filterBox{}
+		cmds = append(cmds, m.filterChanged())
+	}
+	path := "head"
+	if m.head.Branch != "" {
+		path = "ref:refs/heads/" + m.head.Branch
+	}
+	if !m.tree.moveTo(path) {
+		m.tree.moveTo("head")
+	}
+	m.selGen++ // a pending move of the tree is outdated
+	if rev := m.tree.rev(); rev != "" && rev != m.log.rev {
+		cmds = append(cmds, m.showRev(rev))
+	}
+	m.log.cursor, m.log.offset = 0, 0
+	cmds = append(cmds, m.needMore())
+	return tea.Batch(cmds...)
+}
+
 // treeMoved is called after the tree cursor moved: the log follows it after a short pause, so
 // holding a key down doesn't start a git log per row.
 func (m *model) treeMoved() tea.Cmd {
@@ -672,6 +697,8 @@ func (m *model) handleKey(k string) tea.Cmd {
 	case "=":
 		m.bwSet, m.dwSet, m.lhSet, m.ihSet = 0, 0, 0, 0
 		return nil
+	case "H":
+		return m.goHead()
 	case "z":
 		m.zoom = !m.zoom
 		if m.zoom {
