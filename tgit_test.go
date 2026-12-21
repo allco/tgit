@@ -779,3 +779,109 @@ func TestClean(t *testing.T) {
 		t.Fatal("clean changed ordinary text")
 	}
 }
+
+func resizeModel(t *testing.T, w int) *model {
+	m := readyModel(t, testRepo(t))
+	m.Update(tea.WindowSizeMsg{Width: w, Height: 30})
+	return m
+}
+
+func TestResizeGrowShrinkReset(t *testing.T) {
+	m := resizeModel(t, 160)
+	auto := m.layout()
+	m.focus = focusBranches
+	m.key(">")
+	if g := m.layout(); g.lw != auto.lw+resizeStep {
+		t.Fatalf("grow: lw %d, was %d", g.lw, auto.lw)
+	}
+	m.key("<")
+	m.key("<")
+	if g := m.layout(); g.lw != auto.lw-resizeStep {
+		t.Fatalf("shrink: lw %d", g.lw)
+	}
+	m.focus = focusDetails
+	m.key(">")
+	if g := m.layout(); g.dw != auto.dw+resizeStep || !g.side {
+		t.Fatalf("details grow: dw %d, was %d", g.dw, auto.dw)
+	}
+	m.focus = focusLog
+	m.key(">") // the log grows at the cost of the details
+	if g := m.layout(); g.dw != auto.dw {
+		t.Fatalf("log grow: dw %d, want %d", g.dw, auto.dw)
+	}
+	m.key("=")
+	if g := m.layout(); g != auto {
+		t.Fatalf("reset: %+v, want %+v", g, auto)
+	}
+}
+
+func TestResizeMinimums(t *testing.T) {
+	m := resizeModel(t, 160)
+	m.focus = focusBranches
+	for i := 0; i < 100; i++ {
+		m.key("<")
+	}
+	if g := m.layout(); g.lw+1 != minBranchW+1 {
+		t.Fatalf("branches min: lw %d", g.lw)
+	}
+	for i := 0; i < 100; i++ {
+		m.key(">")
+	}
+	if g := m.layout(); g.rw < minLogW || g.dw < minDetailsW {
+		t.Fatalf("branches max leaves log %d details %d", g.rw, g.dw)
+	}
+	m.key("=")
+	m.focus = focusDetails
+	for i := 0; i < 100; i++ {
+		m.key("<")
+	}
+	if g := m.layout(); g.dw != minDetailsW {
+		t.Fatalf("details min: %d", g.dw)
+	}
+	for i := 0; i < 100; i++ {
+		m.key(">")
+	}
+	if g := m.layout(); g.rw < minLogW {
+		t.Fatalf("details max leaves log %d", g.rw)
+	}
+}
+
+func TestResizeReclampOnWindowResize(t *testing.T) {
+	m := resizeModel(t, 200)
+	m.focus = focusBranches
+	for i := 0; i < 100; i++ {
+		m.key(">")
+	}
+	m.Update(tea.WindowSizeMsg{Width: 135, Height: 30})
+	if g := m.layout(); !g.side || g.rw < minLogW || g.dw < minDetailsW {
+		t.Fatalf("after shrink: %+v", g)
+	}
+	m.Update(tea.WindowSizeMsg{Width: 100, Height: 30}) // details go under the log
+	if g := m.layout(); g.side || g.rw < minLogUnder {
+		t.Fatalf("under: %+v", g)
+	}
+	m.Update(tea.WindowSizeMsg{Width: 30, Height: 30}) // too small: automatic layout
+	if g := m.layout(); g.lw+1 != m.branchWidth() {
+		t.Fatalf("tiny: %+v", g)
+	}
+}
+
+func TestResizeByDrag(t *testing.T) {
+	m := resizeModel(t, 160)
+	ly := m.layout()
+	x := ly.lw + 1
+	m.Update(tea.MouseMsg{X: x, Y: 5, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress})
+	m.Update(tea.MouseMsg{X: x + 6, Y: 5, Button: tea.MouseButtonLeft, Action: tea.MouseActionMotion})
+	m.Update(tea.MouseMsg{X: x + 6, Y: 5, Button: tea.MouseButtonLeft, Action: tea.MouseActionRelease})
+	if g := m.layout(); g.lw != ly.lw+6 {
+		t.Fatalf("drag: lw %d, want %d", g.lw, ly.lw+6)
+	}
+	ly = m.layout()
+	x = ly.lw + 2 + ly.rw
+	m.Update(tea.MouseMsg{X: x, Y: 5, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress})
+	m.Update(tea.MouseMsg{X: x - 4, Y: 5, Button: tea.MouseButtonLeft, Action: tea.MouseActionMotion})
+	m.Update(tea.MouseMsg{X: x - 4, Y: 5, Button: tea.MouseButtonLeft, Action: tea.MouseActionRelease})
+	if g := m.layout(); g.dw != ly.dw+4 {
+		t.Fatalf("drag details: dw %d, want %d", g.dw, ly.dw+4)
+	}
+}
