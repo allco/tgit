@@ -122,6 +122,7 @@ type model struct {
 	width, height int
 	splash        bool
 	splashMinDone bool
+	splashFor     time.Duration // the least time the splash stays up
 	refsLoaded    bool
 
 	refs   []Ref
@@ -148,19 +149,24 @@ func newModel(dir string) *model {
 	sp.Spinner = spinner.Dot
 	sp.Style = lipgloss.NewStyle().Foreground(accent)
 	return &model{
-		dir:     dir,
-		splash:  true,
-		tree:    newBranchTree(),
-		spinner: sp,
-		upd:     newUpdater("tgit", version, true),
-		focus:   focusBranches,
-		cache:   map[string]*Details{},
+		dir:       dir,
+		splash:    true,
+		splashFor: splashMin,
+		tree:      newBranchTree(),
+		spinner:   sp,
+		upd:       newUpdater("tgit", version, true),
+		focus:     focusBranches,
+		cache:     map[string]*Details{},
 	}
 }
 
 func (m *model) Init() tea.Cmd {
 	dir := m.dir
-	return tea.Batch(m.spinner.Tick, splashCmd(), splashMaxCmd(), m.upd.Init(),
+	splash := splashCmd(m.splashFor)
+	if m.splashFor <= 0 {
+		m.splashMinDone, splash = true, nil
+	}
+	return tea.Batch(m.spinner.Tick, splash, m.upd.Init(),
 		func() tea.Msg {
 			root, err := findRepo(dir)
 			return repoMsg{root, err}
@@ -278,13 +284,6 @@ func (m *model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, cmd
 	case splashDoneMsg:
 		m.splashMinDone = true
-		if !m.loading() && m.fatal == nil {
-			m.splash = false
-		}
-	case splashMaxMsg:
-		if m.fatal == nil {
-			m.splash = false
-		}
 	case repoMsg:
 		if msg.err != nil {
 			m.fatal = msg.err
@@ -492,8 +491,7 @@ func (m *model) key(k string) tea.Cmd {
 		if k == "q" || k == "ctrl+c" {
 			return tea.Quit
 		}
-		m.splash = m.loading() // any key skips the splash once the repo is read
-		return nil
+		return nil // the splash ends by itself, when loading is done and splashMin has passed
 	}
 	if m.help {
 		switch k {

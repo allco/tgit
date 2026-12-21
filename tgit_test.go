@@ -82,7 +82,7 @@ func drive(m *model, cmd tea.Cmd) {
 		for _, c := range msg {
 			drive(m, c)
 		}
-	case nil, spinner.TickMsg, splashDoneMsg, splashMaxMsg, updateTickMsg:
+	case nil, spinner.TickMsg, splashDoneMsg, updateTickMsg:
 	default:
 		_, next := m.Update(msg)
 		if _, isSel := msg.(selectMsg); isSel || next != nil {

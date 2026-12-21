@@ -9,11 +9,8 @@ import (
 )
 
 // splashMin is how long the splash stays up at least, so it doesn't just flash when the first
-// load is quick. It stays longer while that load is still running, but never past splashMax.
-const (
-	splashMin = 1200 * time.Millisecond
-	splashMax = 3 * time.Second
-)
+// load is quick. It stays as long as the load runs. Tests can change it per model (splashFor).
+const splashMin = 600 * time.Millisecond
 
 var splashLogo = []string{
 	"████████╗ ██████╗ ██╗████████╗",
@@ -32,18 +29,42 @@ var cornerLogo = []string{
 }
 
 // splashColors shades the logo top to bottom, from yellow into git's orange-red.
+var okStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("42"))
+
 var splashColors = []lipgloss.Color{"220", "214", "208", "202", "196", "160"}
 
 type splashDoneMsg struct{}
 
-type splashMaxMsg struct{}
-
-func splashCmd() tea.Cmd {
-	return tea.Tick(splashMin, func(time.Time) tea.Msg { return splashDoneMsg{} })
+func splashCmd(d time.Duration) tea.Cmd {
+	return tea.Tick(d, func(time.Time) tea.Msg { return splashDoneMsg{} })
 }
 
-func splashMaxCmd() tea.Cmd {
-	return tea.Tick(splashMax, func(time.Time) tea.Msg { return splashMaxMsg{} })
+// splashSteps lists what start-up does, in order; step i is done when done(m) says so.
+var splashSteps = []struct {
+	doing, done string
+	finished    func(m *model) bool
+}{
+	{"Opening repository…", "Repository opened", func(m *model) bool { return m.root != "" }},
+	{"Reading branches and tags…", "Branches and tags read", func(m *model) bool { return m.refsLoaded }},
+	{"Reading commit log…", "Commit log read", func(m *model) bool { return m.refsLoaded && !m.log.loading && m.log.rev != "" }},
+}
+
+// splashStatus ticks off the finished steps and shows the current one with the spinner.
+func (m *model) splashStatus() string {
+	var lines []string
+	current := true
+	for _, st := range splashSteps {
+		switch {
+		case st.finished(m):
+			lines = append(lines, okStyle.Render("✓ ")+dimStyle.Render(st.done))
+		case current:
+			lines = append(lines, m.spinner.View()+st.doing)
+			current = false
+		default:
+			lines = append(lines, dimStyle.Render("  "+st.doing))
+		}
+	}
+	return strings.Join(lines, "\n")
 }
 
 // splashView centres the logo, the version and the loading state (or why tgit can't start).
@@ -60,7 +81,9 @@ func (m *model) splashView() string {
 	case m.fatal != nil:
 		status = errStyle.Render(m.fatal.Error()) + "\n\n" + dimStyle.Render("press any key to quit")
 	case m.loading():
-		status = m.spinner.View() + dimStyle.Render("reading the repository…")
+		status = lipgloss.NewStyle().Align(lipgloss.Left).Render(m.splashStatus())
+	case !m.splashMinDone:
+		status = m.splashStatus()
 	}
 	sub := version
 	if m.root != "" {
@@ -71,7 +94,7 @@ func (m *model) splashView() string {
 		"",
 		dimStyle.Render(sub),
 		"",
-		lipgloss.NewStyle().Width(min(m.width, 72)).Align(lipgloss.Center).Render(status),
+		status,
 	)
 	return lipgloss.Place(m.width, m.height, lipgloss.Center, lipgloss.Center, content)
 }
