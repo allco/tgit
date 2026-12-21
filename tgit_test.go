@@ -1,11 +1,13 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/charmbracelet/bubbles/spinner"
 	tea "github.com/charmbracelet/bubbletea"
@@ -651,4 +653,118 @@ func TestMouseToggle(t *testing.T) {
 	if m.noMouse {
 		t.Error("esc didn't turn the mouse back on")
 	}
+}
+
+// splashModel starts tgit on dir with the splash up, before anything is loaded.
+func splashModel(dir string) *model {
+	m := newModel(dir)
+	m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
+	return m
+}
+
+func TestSplashDefaultMinimum(t *testing.T) {
+	if splashMin != 600*time.Millisecond || newModel(".").splashFor != splashMin {
+		t.Errorf("splashMin %v", splashMin)
+	}
+}
+
+func TestSplashShownBeforeLoad(t *testing.T) {
+	m := splashModel(testRepo(t))
+	v := m.View()
+	if !m.splash || !strings.Contains(v, "Opening repository…") || !strings.Contains(v, "Reading commit log…") {
+		t.Errorf("splash view:\n%s", v)
+	}
+}
+
+func TestSplashStaysUntilMinTime(t *testing.T) {
+	dir := testRepo(t)
+	m := splashModel(dir)
+	root, err := findRepo(dir)
+	m.Update(repoMsg{root, err})
+	if v := m.View(); !strings.Contains(v, "✓ Repository opened") {
+		t.Errorf("step not ticked off:\n%s", v)
+	}
+	drive(m, m.refsCmd())
+	if m.loading() || !m.splash {
+		t.Fatalf("loaded, min time not passed: splash %v loading %v", m.splash, m.loading())
+	}
+	if v := m.View(); !strings.Contains(v, "✓ Commit log read") {
+		t.Errorf("view:\n%s", v)
+	}
+	m.Update(splashDoneMsg{})
+	if m.splash {
+		t.Error("splash still up after loading and the min time")
+	}
+}
+
+func TestSplashStaysWhileLoading(t *testing.T) {
+	dir := testRepo(t)
+	m := splashModel(dir)
+	root, err := findRepo(dir)
+	m.Update(repoMsg{root, err})
+	m.Update(splashDoneMsg{}) // the time passed, the load did not finish
+	if !m.splash {
+		t.Fatal("splash ended before the load")
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'x'}}) // other keys don't skip it
+	if !m.splash {
+		t.Fatal("a key skipped the splash")
+	}
+	drive(m, m.refsCmd())
+	if m.splash {
+		t.Error("splash still up after the load finished")
+	}
+}
+
+func TestSplashQuit(t *testing.T) {
+	m := splashModel(testRepo(t))
+	if cmd := m.key("q"); cmd == nil || cmd() != tea.Quit() {
+		t.Error("q does not quit")
+	}
+	if cmd := m.key("ctrl+c"); cmd == nil {
+		t.Error("ctrl+c does not quit")
+	}
+}
+
+func TestSplashResize(t *testing.T) {
+	m := splashModel(testRepo(t))
+	for _, w := range []int{20, 60, 200} {
+		m.Update(tea.WindowSizeMsg{Width: w, Height: 20})
+		if v := m.View(); !strings.Contains(v, "Opening repository…") {
+			t.Errorf("width %d:\n%s", w, v)
+		}
+	}
+}
+
+func TestSplashErrorNotHidden(t *testing.T) {
+	m := splashModel(t.TempDir())
+	root, err := findRepo(m.dir)
+	m.Update(repoMsg{root, err})
+	m.Update(splashDoneMsg{})
+	if v := m.View(); !strings.Contains(v, "not a git repository") {
+		t.Errorf("view:\n%s", v)
+	}
+	if cmd := m.key("x"); cmd == nil {
+		t.Error("a key doesn't quit on a fatal error")
+	}
+}
+
+func TestSplashNoWaitWhenZero(t *testing.T) {
+	m := newModel(testRepo(t))
+	m.splashFor = 0
+	m.Init()
+	if !m.splashMinDone {
+		t.Error("zero min time should count as passed")
+	}
+}
+
+func TestShowSplash(t *testing.T) {
+	if os.Getenv("TGIT_SHOW") == "" {
+		t.Skip("set TGIT_SHOW=1")
+	}
+	dir := testRepo(t)
+	m := splashModel(dir)
+	root, err := findRepo(dir)
+	m.Update(repoMsg{root, err})
+	fmt.Println(m.View())
 }
