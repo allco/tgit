@@ -114,10 +114,11 @@ type diffReq struct {
 	hash string // for diffCommit
 	path string
 	old  string // the path before a rename
+	full bool   // the whole file, not only the changes with their context
 }
 
 func (r diffReq) key() string {
-	return fmt.Sprintf("%d\x00%s\x00%s\x00%s", r.kind, r.hash, r.path, r.old)
+	return fmt.Sprintf("%d\x00%s\x00%s\x00%s\x00%t", r.kind, r.hash, r.path, r.old, r.full)
 }
 
 // wip is whether the diff is of an uncommitted change (it can change under us).
@@ -127,6 +128,7 @@ const (
 	diffCap      = 1 << 20 // bytes of a diff that are loaded
 	diffMaxLines = 40000   // and lines
 	binaryNote   = "binary file"
+	wholeFile    = "-U1000000"
 )
 
 // diffResult is the text of one file's diff, as lines.
@@ -142,13 +144,17 @@ func loadFileDiff(root string, r diffReq) (*diffResult, error) {
 		paths = []string{"--", r.old, r.path}
 	}
 	var args []string
+	ctx := "-U3"
+	if r.full {
+		ctx = wholeFile // more context than any file has lines: git shows all of it
+	}
 	switch r.kind {
 	case diffCommit:
-		args = append([]string{"show", "--format=", "--no-ext-diff", "--no-textconv", "-M", "--diff-merges=first-parent", "-p", r.hash}, paths...)
+		args = append([]string{"show", "--format=", "--no-ext-diff", "--no-textconv", "-M", "--diff-merges=first-parent", ctx, "-p", r.hash}, paths...)
 	case diffStaged:
-		args = append([]string{"diff", "--cached", "--no-ext-diff", "--no-textconv", "-M"}, paths...)
+		args = append([]string{"diff", "--cached", "--no-ext-diff", "--no-textconv", "-M", ctx}, paths...)
 	case diffUnstaged:
-		args = append([]string{"diff", "--no-ext-diff", "--no-textconv"}, paths[:2]...)
+		args = append([]string{"diff", "--no-ext-diff", "--no-textconv", ctx}, paths[:2]...)
 	case diffUntracked:
 		return untrackedDiff(root, r.path)
 	}
