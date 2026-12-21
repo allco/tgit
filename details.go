@@ -34,6 +34,44 @@ type Details struct {
 	Message    string
 	Files      []FileChange
 	FilesError string
+
+	// For the uncommitted changes (a fake commit): what is changed, and where HEAD is.
+	Wip      *Status
+	Branch   string // the checked-out branch; "" when detached
+	WipAt    string // the commit HEAD is at, when detached
+	Detached bool
+}
+
+// wipDetails is the "commit" shown for the uncommitted changes.
+func wipDetails(st *Status, head Head) *Details {
+	return &Details{Wip: st, Branch: head.Branch, Detached: head.Detached, WipAt: head.Hash}
+}
+
+// groups are the changed files as the tree shows them: a commit's files, or the three kinds of
+// uncommitted change, each under its header.
+func (d *Details) groups() []fileGroup {
+	if d.Wip == nil {
+		return []fileGroup{{kind: diffCommit, files: d.Files}}
+	}
+	var gs []fileGroup
+	for _, g := range []fileGroup{
+		{name: "Staged", kind: diffStaged, files: d.Wip.Staged},
+		{name: "Unstaged", kind: diffUnstaged, files: d.Wip.Unstaged},
+		{name: "Untracked", kind: diffUntracked, files: d.Wip.Untracked},
+	} {
+		if len(g.files) > 0 {
+			gs = append(gs, g)
+		}
+	}
+	return gs
+}
+
+// fileCount is the number of changed files the Files side lists.
+func (d *Details) fileCount() int {
+	if d.Wip != nil {
+		return d.Wip.Count()
+	}
+	return len(d.Files)
 }
 
 const detailsFormat = "%H%x00%P%x00%an%x00%ae%x00%at%x00%cn%x00%ce%x00%ct%x00%B"
@@ -110,9 +148,9 @@ var statusStyles = map[string]lipgloss.Style{
 	"?": lipgloss.NewStyle().Foreground(lipgloss.Color("44")),
 }
 
-// detailLines renders d for a side w cells wide: the message (wrapped), the people and dates,
-// the hashes, then the changed files.
-func detailLines(d *Details, w int) []string {
+// infoLines renders d for a side w cells wide: the message (wrapped), the people and dates,
+// and the hashes. The changed files have their own side.
+func infoLines(d *Details, w int) []string {
 	w = max(w-1, 4) // one cell of margin on the left
 	var lines []string
 	add := func(s string) { lines = append(lines, " "+s) }
@@ -126,6 +164,9 @@ func detailLines(d *Details, w int) []string {
 		}
 	}
 
+	if d.Wip != nil {
+		return wipInfoLines(d, w)
+	}
 	subject, body, _ := strings.Cut(d.Message, "\n")
 	wrap(subject, titleStyle)
 	if body = strings.Trim(body, "\n"); body != "" {
@@ -153,22 +194,29 @@ func detailLines(d *Details, w int) []string {
 		add(dimStyle.Render(label) + hashStyle.Render(strings.Join(ps, " ")))
 	}
 
+	return lines
+}
+
+// wipInfoLines is the info of the uncommitted changes: where they are and how many there are.
+func wipInfoLines(d *Details, w int) []string {
+	var lines []string
+	add := func(s string) { lines = append(lines, " "+s) }
+	add(titleStyle.Render("Uncommitted changes"))
 	add("")
 	switch {
-	case d.FilesError != "":
-		add(errStyle.Render(d.FilesError))
-	case len(d.Files) == 0:
-		add(dimStyle.Render("no changed files"))
+	case d.Branch != "":
+		add(dimStyle.Render("on branch ") + headStyle.Render(d.Branch))
+	case d.Detached:
+		add(dimStyle.Render("HEAD detached at ") + headStyle.Render(shortHash(d.WipAt)))
 	default:
-		n := fmt.Sprintf("Changed files (%d)", len(d.Files))
-		if len(d.Parents) > 1 {
-			n += dimStyle.Render(" vs first parent")
-		}
-		add(titleStyle.Render(n))
-		for _, f := range d.Files {
-			add(fileLine(f))
-		}
+		add(dimStyle.Render("no commits yet"))
 	}
+	add("")
+	add(statusStyles["A"].Render(fmt.Sprintf("%d staged", len(d.Wip.Staged))))
+	add(statusStyles["M"].Render(fmt.Sprintf("%d unstaged", len(d.Wip.Unstaged))))
+	add(statusStyles["?"].Render(fmt.Sprintf("%d untracked", len(d.Wip.Untracked))))
+	add("")
+	add(dimStyle.Render("read only; r refreshes"))
 	return lines
 }
 

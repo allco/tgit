@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -45,8 +46,10 @@ type focusPane int
 const (
 	focusBranches focusPane = iota
 	focusLog
-	focusDetails
+	focusFiles
 )
+
+const numFocus = 3 // the sides tab goes through
 
 // ---- messages ----
 
@@ -132,12 +135,15 @@ type model struct {
 	log    logState
 	selGen int
 	det    detState
+	files  *fileTree
+	filesD *Details            // the details the files tree was built from
 	cache  map[string]*Details // details already loaded, by hash; cleared on reload
 	focus  focusPane
 	bwSet  int // branches width chosen by the user, 0 = automatic
-	dwSet  int // details width (when on the right) chosen by the user, 0 = automatic
-	lhSet  int // log height (when the details are under it) chosen by the user, 0 = automatic
-	drag   int // border being dragged with the mouse: 0 none, 1 branches|log, 2 log|details, 3 log/details (horizontal)
+	dwSet  int // width of the commit side (when on the right) chosen by the user, 0 = automatic
+	lhSet  int // log height (when the commit side is under it) chosen by the user, 0 = automatic
+	ihSet  int // height of the info part of the commit side chosen by the user, 0 = automatic
+	drag   int // border being dragged with the mouse: 0 none, 1 branches|log, 2 log|commit, 3 log/commit (horizontal), 4 info/files
 	help   bool
 	err    string // the last error, shown in the status line
 	flash  string // a short note in the status line ("mouse off"), cleared after a while
@@ -157,6 +163,7 @@ func newModel(dir string) *model {
 		splash:    true,
 		splashFor: splashMin,
 		tree:      newBranchTree(),
+		files:     newFileTree(),
 		spinner:   sp,
 		upd:       newUpdater("tgit", version, true),
 		focus:     focusBranches,
@@ -239,7 +246,22 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// redraws the lines that changed, so old borders stay behind at the right edge.
 		cmd = tea.Batch(cmd, tea.ClearScreen)
 	}
-	return m, tea.Batch(cmd, m.syncDetails())
+	cmds := tea.Batch(cmd, m.syncDetails())
+	m.syncFiles()
+	return m, cmds
+}
+
+// syncFiles rebuilds the files tree when the details it shows changed.
+func (m *model) syncFiles() {
+	if m.det.d == m.filesD {
+		return
+	}
+	m.filesD = m.det.d
+	if m.filesD == nil {
+		m.files.set(nil)
+		return
+	}
+	m.files.set(m.filesD.groups())
 }
 
 // syncDetails starts loading the details when the selected commit changed: at once from the
@@ -540,10 +562,10 @@ func (m *model) key(k string) tea.Cmd {
 		m.help = true
 		return nil
 	case "tab":
-		m.focus = (m.focus + 1) % 3
+		m.focus = (m.focus + 1) % numFocus
 		return nil
 	case "shift+tab":
-		m.focus = (m.focus + 2) % 3
+		m.focus = (m.focus + numFocus - 1) % numFocus
 		return nil
 	case "r":
 		return m.reload()
@@ -554,38 +576,54 @@ func (m *model) key(k string) tea.Cmd {
 		m.resizeFocused(resizeStep)
 		return nil
 	case "=":
-		m.bwSet, m.dwSet, m.lhSet = 0, 0, 0
+		m.bwSet, m.dwSet, m.lhSet, m.ihSet = 0, 0, 0, 0
+		return nil
+	case "+", "-":
+		if m.focus == focusFiles {
+			d := resizeStep
+			if k == "-" {
+				d = -d
+			}
+			m.ihSet = m.layout().infoH - d // + grows the files, at the cost of the info
+		}
 		return nil
 	}
 	switch m.focus {
 	case focusBranches:
 		return m.treeKey(k)
-	case focusDetails:
-		return m.detailsKey(k)
+	case focusFiles:
+		return m.filesKey(k)
 	}
 	return m.logKey(k)
 }
 
-func (m *model) detailsKey(k string) tea.Cmd {
-	d := &m.det
-	page := max(m.layout().detH-1, 1)
+func (m *model) filesKey(k string) tea.Cmd {
+	t := m.files
+	page := max(m.layout().filesH-1, 1)
 	switch k {
 	case "up", "k":
-		d.offset--
+		t.move(-1)
 	case "down", "j":
-		d.offset++
+		t.move(1)
 	case "pgup":
-		d.offset -= page
-	case "pgdown", " ":
-		d.offset += page
+		t.move(-page)
+	case "pgdown":
+		t.move(page)
 	case "home", "g":
-		d.offset = 0
+		t.cursor = 0
 	case "end", "G":
-		d.offset = d.lines
-	case "left", "h", "esc":
+		t.cursor = len(t.rows) - 1
+	case "left", "h":
+		if !t.left() {
+			m.focus = focusLog
+		}
+	case "right", "l":
+		t.right()
+	case "enter", " ":
+		t.toggle()
+	case "esc":
 		m.focus = focusLog
 	}
-	d.offset = clamp(d.offset, 0, max(d.lines-m.layout().detH, 0))
 	return nil
 }
 
@@ -646,7 +684,7 @@ func (m *model) logKey(k string) tea.Cmd {
 	case "left", "h", "esc":
 		m.focus = focusBranches
 	case "right", "l", "enter":
-		m.focus = focusDetails
+		m.focus = focusFiles
 	}
 	l.cursor = clamp(l.cursor, 0, l.n()-1)
 	return m.needMore()
@@ -670,34 +708,40 @@ func (m *model) mouse(msg tea.MouseMsg) tea.Cmd {
 	if m.dragBorder(msg, ly) {
 		return nil
 	}
-	pane, row := ly.at(msg.X, msg.Y)
-	if pane < 0 {
+	p, row := ly.hit(msg.X, msg.Y)
+	if p == nil {
 		return nil
 	}
+	pane := p.focus
 	switch {
 	case msg.Button == tea.MouseButtonWheelUp || msg.Button == tea.MouseButtonWheelDown:
 		d := wheelLines
 		if msg.Button == tea.MouseButtonWheelUp {
 			d = -d
 		}
-		switch pane {
-		case focusBranches:
+		switch {
+		case p.id == paneInfo:
+			m.det.offset = clamp(m.det.offset+d, 0, max(m.det.lines-p.h, 0))
+		case pane == focusBranches:
 			before := m.tree.cursor
 			m.tree.move(d)
 			if m.tree.cursor != before {
 				return m.treeMoved()
 			}
-		case focusLog:
+		case pane == focusLog:
 			m.log.cursor = clamp(m.log.cursor+d, 0, m.log.n()-1)
 			return m.needMore()
-		case focusDetails:
-			m.det.offset = clamp(m.det.offset+d, 0, max(m.det.lines-ly.detH, 0))
+		case pane == focusFiles:
+			m.files.move(d)
 		}
 	case msg.Action == tea.MouseActionPress && msg.Button == tea.MouseButtonLeft:
 		if pane != m.focus {
 			m.treeF.editing, m.logF.editing = false, false
 		}
 		m.focus = pane
+		if p.id == paneInfo {
+			return nil
+		}
 		switch pane {
 		case focusBranches:
 			row -= boxRows(&m.treeF)
@@ -722,6 +766,14 @@ func (m *model) mouse(msg tea.MouseMsg) tea.Cmd {
 				m.log.cursor = i
 				return m.needMore()
 			}
+		case focusFiles:
+			if i := m.files.offset + row; i < len(m.files.rows) {
+				if i == m.files.cursor {
+					m.files.toggle()
+					return nil
+				}
+				m.files.cursor = i
+			}
 		}
 	}
 	return nil
@@ -729,29 +781,55 @@ func (m *model) mouse(msg tea.MouseMsg) tea.Cmd {
 
 // ---- layout ----
 
-// layout is where the three sides of the frame are. The tree is on the left. On a wide terminal
-// the details are a third column on the right, as in IDEA; otherwise they are under the log.
-//
-//	╭─ Branches ─┬─ Log ──────┬─ Details ─╮      ╭─ Branches ─┬─ Log ──────╮
-//	│            │            │           │      │            │            │
-//	╰────────────┴────────────┴───────────╯      │            ├─ Details ──┤
-//	                                             │            │            │
-//	                                             ╰────────────┴────────────╯
-type layout struct {
-	h          int  // rows inside the frame
-	lw, rw, dw int  // inner widths: tree, log, details
-	side       bool // details on the right, else under the log
-	logH, detH int  // rows of the log and of the details
+// paneID names the parts of the frame. The commit side is two panes, the info over the files;
+// both belong to the Files focus.
+type paneID int
+
+const (
+	paneBranches paneID = iota
+	paneLog
+	paneInfo
+	paneFiles
+)
+
+// pane is a rectangle inside the frame: x, y are its first cell, w, h its size, without borders.
+type pane struct {
+	id         paneID
+	x, y, w, h int
+	focus      focusPane
 }
 
-const sideDetailsWidth = 130 // from this width on, the details are a column
+// layout is where the sides of the frame are. The tree is on the left. On a wide terminal the
+// commit side is a third column on the right, as in IDEA; otherwise it is under the log. The
+// commit side is the info of the commit over its changed files.
+//
+//	╭─ Branches ─┬─ Log ──────┬─ Commit ──╮      ╭─ Branches ─┬─ Log ──────╮
+//	│            │            │ info      │      │            │            │
+//	│            │            ├─ Files ───┤      │            ├─ Commit ───┤
+//	│            │            │           │      │            │ info       │
+//	╰────────────┴────────────┴───────────╯      │            ├─ Files ────┤
+//	                                              │            │            │
+//	                                              ╰────────────┴────────────╯
+type layout struct {
+	h          int  // rows inside the frame
+	lw, rw, dw int  // inner widths: tree, log, commit side
+	side       bool // the commit side is on the right, else under the log
+	logH, detH int  // rows of the log and of the commit side
+	infoH      int  // rows of the info, 0 when the commit side is too short to split
+	filesH     int  // rows of the files
+	infoY      int  // the first row of the commit side
+	commitX    int  // its first column
+	panes      []pane
+}
+
+const sideDetailsWidth = 130 // from this width on, the commit side is a column
 
 func (m *model) layout() layout {
 	ly := layout{h: max(m.height-3, 1)}
 	bw := m.branchWidth()
 	side := m.width >= sideDetailsWidth
 	if m.bwSet > 0 && m.width >= minWidth {
-		// the chosen width, kept so that the log (and the details) stay usable
+		// the chosen width, kept so that the log (and the commit side) stay usable
 		var room int
 		if side {
 			room = m.width - minLogW - minDetailsW - 3
@@ -761,6 +839,12 @@ func (m *model) layout() layout {
 		bw = clamp(m.bwSet, minBranchW+1, max(room, minBranchW+1))
 	}
 	ly.lw = bw - 1
+	add := func(id paneID, f focusPane, x, y, w, h int) {
+		if w > 0 && h > 0 {
+			ly.panes = append(ly.panes, pane{id, x, y, w, h, f})
+		}
+	}
+	add(paneBranches, focusBranches, 1, 1, ly.lw, ly.h)
 	if side {
 		ly.side = true
 		ly.dw = clamp((m.width-bw)*2/5, 36, 70)
@@ -772,6 +856,8 @@ func (m *model) layout() layout {
 		}
 		ly.rw = m.width - bw - ly.dw - 3
 		ly.logH, ly.detH = ly.h, ly.h
+		add(paneLog, focusLog, bw+1, 1, ly.rw, ly.logH)
+		ly.commit(add, bw+ly.rw+2, 1, ly.dw, ly.detH, m.ihSet)
 		return ly
 	}
 	ly.rw = m.width - bw - 2
@@ -781,31 +867,36 @@ func (m *model) layout() layout {
 		ly.logH = clamp(m.lhSet, minLogH, ly.h-1-minDetH)
 	}
 	ly.detH = max(ly.h-ly.logH-1, 0)
+	add(paneLog, focusLog, bw+1, 1, ly.rw, ly.logH)
+	ly.commit(add, bw+1, ly.logH+2, ly.rw, ly.detH, m.ihSet)
 	return ly
 }
 
-// at says which side a screen cell is on, and the row inside it (-1 on a border); -1 for none.
-func (ly layout) at(x, y int) (focusPane, int) {
-	row := y - 1
-	if row < 0 || row >= ly.h {
-		return -1, -1
-	}
-	if x <= ly.lw {
-		return focusBranches, row
-	}
-	if ly.side {
-		if x <= ly.lw+1+ly.rw {
-			return focusLog, row
+// commit places the commit side at x, y, w cells wide and total rows high: the info over the
+// files, one row between them for the border. When there is no room for both, only the files.
+func (ly *layout) commit(add func(paneID, focusPane, int, int, int, int), x, y, w, total, set int) {
+	ly.infoY, ly.commitX = y, x
+	ly.infoH, ly.filesH = 0, total
+	if total >= minInfoH+1+minFilesH {
+		ly.infoH = clamp(total*45/100, minInfoH, total-1-minFilesH)
+		if set > 0 {
+			ly.infoH = clamp(set, minInfoH, total-1-minFilesH)
 		}
-		return focusDetails, row
+		ly.filesH = total - 1 - ly.infoH
 	}
-	switch {
-	case row < ly.logH:
-		return focusLog, row
-	case row == ly.logH:
-		return focusDetails, -1
+	add(paneInfo, focusFiles, x, y, w, ly.infoH)
+	add(paneFiles, focusFiles, x, y+ly.infoH+min(ly.infoH, 1), w, ly.filesH)
+}
+
+// hit says which pane a screen cell is in and the row inside it (-1 on its top border).
+func (ly layout) hit(x, y int) (*pane, int) {
+	for i := range ly.panes {
+		p := &ly.panes[i]
+		if x >= p.x && x < p.x+p.w && y >= p.y-1 && y < p.y+p.h {
+			return p, y - p.y
+		}
 	}
-	return focusDetails, row - ly.logH - 1
+	return nil, -1
 }
 
 // ---- resizing ----
@@ -813,26 +904,29 @@ func (ly layout) at(x, y int) (focusPane, int) {
 const (
 	resizeStep  = 2
 	minBranchW  = 16 // inner width of the branches
-	minDetailsW = 24 // inner width of the details, when on the right
-	minLogW     = 40 // inner width of the log, when the details are on the right
-	minLogUnder = 30 // the same, when the details are under it
-	minLogH     = 5  // rows of the log, when the details are under it
-	minDetH     = 4  // rows of the details, when they are under the log
+	minDetailsW = 24 // inner width of the commit side, when on the right
+	minLogW     = 40 // inner width of the log, when the commit side is on the right
+	minLogUnder = 30 // the same, when the commit side is under it
+	minLogH     = 5  // rows of the log, when the commit side is under it
+	minDetH     = 6  // rows of the commit side, when it is under the log
+	minInfoH    = 2  // rows of the info, and of the files, when the commit side is split
+	minFilesH   = 2
 )
 
-// resizeFocused grows (d>0) or shrinks the focused side: the branches or the details by d columns;
-// the log by taking from the details (on the right) or from the branches. With the details under the
-// log, the log and the details change the height of the split instead: d rows.
+// resizeFocused grows (d>0) or shrinks the focused side: the branches or the commit side by d
+// columns; the log by taking from the commit side (on the right) or from the branches. With the
+// commit side under the log, the log and the commit side change the height of the split instead:
+// d rows.
 func (m *model) resizeFocused(d int) {
 	ly := m.layout()
 	switch {
 	case m.focus == focusLog && !ly.side:
 		m.lhSet = ly.logH + d
-	case m.focus == focusDetails && !ly.side:
+	case m.focus == focusFiles && !ly.side:
 		m.lhSet = ly.logH - d
 	case m.focus == focusBranches:
 		m.bwSet = ly.lw + 1 + d
-	case m.focus == focusDetails && ly.side:
+	case m.focus == focusFiles && ly.side:
 		m.dwSet = ly.dw + d
 	case m.focus == focusLog && ly.side:
 		m.dwSet = ly.dw - d
@@ -853,6 +947,7 @@ func (m *model) dragBorder(msg tea.MouseMsg, ly layout) bool {
 		if msg.Y < 1 || msg.Y > ly.h {
 			return false
 		}
+		inCommit := msg.X >= ly.commitX && msg.X < ly.commitX+ly.dw
 		switch {
 		case msg.X == ly.lw+1:
 			m.drag = 1
@@ -860,6 +955,8 @@ func (m *model) dragBorder(msg tea.MouseMsg, ly layout) bool {
 			m.drag = 2
 		case !ly.side && msg.X > ly.lw+1 && msg.X < m.width-1 && msg.Y-1 == ly.logH:
 			m.drag = 3
+		case ly.infoH > 0 && inCommit && msg.Y == ly.infoY+ly.infoH:
+			m.drag = 4
 		}
 		return m.drag != 0
 	case tea.MouseActionMotion:
@@ -870,6 +967,8 @@ func (m *model) dragBorder(msg tea.MouseMsg, ly layout) bool {
 			m.dwSet = m.width - 2 - msg.X
 		case 3:
 			m.lhSet = max(msg.Y-1, 1)
+		case 4:
+			m.ihSet = max(msg.Y-ly.infoY, 1)
 		}
 		return m.drag != 0
 	case tea.MouseActionRelease:
@@ -904,88 +1003,169 @@ func (m *model) View() string {
 	return m.frame(m.layout()) + "\n" + m.statusLine()
 }
 
-// frame draws the tree, the log and the details in one border with shared dividers, as IDEA
-// and Android Studio do: the tree drives the log beside it, and the log drives the details.
-// The focused side's border (with the dividers and corners it shares) and title are in the
-// accent color.
+// Which border cells join: a bit for each direction a line leaves the cell in.
+const (
+	bitU = 1 << iota
+	bitD
+	bitL
+	bitR
+)
+
+var borderGlyphs = map[int]string{
+	bitU | bitD: "│", bitL | bitR: "─",
+	bitD | bitR: "╭", bitD | bitL: "╮", bitU | bitR: "╰", bitU | bitL: "╯",
+	bitU | bitD | bitR: "├", bitU | bitD | bitL: "┤", bitL | bitR | bitD: "┬", bitL | bitR | bitU: "┴",
+	bitU | bitD | bitL | bitR: "┼",
+}
+
+// frame draws the panes in one border with shared dividers, as IDEA and Android Studio do: the
+// tree drives the log beside it, and the log drives the commit side. Each pane's border is a
+// rectangle round it; where two panes meet they share the line, and the cell takes the glyph
+// that joins every line that ends there. The focused side's border (with the dividers and
+// corners it shares) and title are in the accent color.
 func (m *model) frame(ly layout) string {
-	tree := m.treeLines(ly.lw, ly.h)
-	logs := m.logLines(ly.rw, ly.logH)
-	det := m.detailsLines(ly.dw, ly.detH)
-	const b, l, d = focusBranches, focusLog, focusDetails
-	// br draws border characters, highlighted when one of the sides they belong to is focused.
-	br := func(s string, sides ...focusPane) string {
-		for _, p := range sides {
-			if p == m.focus {
-				return focusBorderStyle.Render(s)
-			}
+	W, H := m.width, ly.h+2
+	lines := map[paneID][]string{}
+	titles := map[paneID]string{}
+	for _, p := range ly.panes {
+		switch p.id {
+		case paneBranches:
+			lines[p.id], titles[p.id] = m.treeLines(p.w, p.h), "Branches"
+		case paneLog:
+			lines[p.id], titles[p.id] = m.logLines(p.w, p.h), m.logTitle()
+		case paneInfo:
+			lines[p.id], titles[p.id] = m.infoLines(p.w, p.h), m.infoTitle()
+		case paneFiles:
+			lines[p.id], titles[p.id] = m.filesLines(p.w, p.h), m.filesTitle()
 		}
-		return borderStyle.Render(s)
 	}
-	title := func(t string, w int, side focusPane, sides ...focusPane) string {
-		t = ansi.Truncate(" "+t+" ", max(w-2, 0), "…")
+
+	bits := make([][]int, H)
+	hi := make([][]bool, H)
+	for y := range bits {
+		bits[y], hi[y] = make([]int, W), make([]bool, W)
+	}
+	mark := func(x, y, b int, on bool) {
+		if x >= 0 && x < W && y >= 0 && y < H {
+			bits[y][x] |= b
+			hi[y][x] = hi[y][x] || on
+		}
+	}
+	title := map[[2]int]string{} // the cells of the titles, over the top borders
+	for _, p := range ly.panes {
+		on := p.focus == m.focus
+		x0, y0, x1, y1 := p.x-1, p.y-1, p.x+p.w, p.y+p.h
+		for x := x0; x <= x1; x++ {
+			b := 0
+			if x > x0 {
+				b |= bitL
+			}
+			if x < x1 {
+				b |= bitR
+			}
+			mark(x, y0, b, on)
+			mark(x, y1, b, on)
+		}
+		for y := y0; y <= y1; y++ {
+			b := 0
+			if y > y0 {
+				b |= bitU
+			}
+			if y < y1 {
+				b |= bitD
+			}
+			mark(x0, y, b, on)
+			mark(x1, y, b, on)
+		}
 		ts := titleStyle
-		if m.focus == side {
+		if on {
 			ts = ts.Foreground(accent)
 		}
-		return br("─", sides...) + ts.Render(t) + br(strings.Repeat("─", max(w-1-lipgloss.Width(t), 0)), sides...)
-	}
-	at := func(lines []string, i int) string {
-		if i >= 0 && i < len(lines) {
-			return lines[i]
+		x := x0 + 2
+		for _, r := range ansi.Truncate(" "+titles[p.id]+" ", max(p.w-2, 0), "…") {
+			w := lipgloss.Width(string(r))
+			title[[2]int{x, y0}] = ts.Render(string(r))
+			for i := 1; i < w; i++ {
+				title[[2]int{x + i, y0}] = ""
+			}
+			x += w
 		}
-		return ""
 	}
+	border := func(x, y int) string {
+		if t, ok := title[[2]int{x, y}]; ok {
+			return t
+		}
+		g, ok := borderGlyphs[bits[y][x]]
+		if !ok {
+			return " "
+		}
+		if hi[y][x] {
+			return focusBorderStyle.Render(g)
+		}
+		return borderStyle.Render(g)
+	}
+
+	panes := append([]pane(nil), ly.panes...)
+	sort.SliceStable(panes, func(i, j int) bool { return panes[i].x < panes[j].x })
 	var sb strings.Builder
-	sb.WriteString(br("╭", b) + title("Branches", ly.lw, b, b) + br("┬", b, l) + title(m.logTitle(), ly.rw, l, l))
-	if ly.side {
-		sb.WriteString(br("┬", l, d) + title(m.detailsTitle(), ly.dw, d, d) + br("╮", d))
-	} else {
-		sb.WriteString(br("╮", l))
-	}
-	sb.WriteString("\n")
-	for i := 0; i < ly.h; i++ {
-		sb.WriteString(br("│", b) + fit(at(tree, i), ly.lw))
-		switch {
-		case ly.side:
-			sb.WriteString(br("│", b, l) + fit(at(logs, i), ly.rw) + br("│", l, d) + fit(at(det, i), ly.dw) + br("│", d))
-		case i < ly.logH:
-			sb.WriteString(br("│", b, l) + fit(at(logs, i), ly.rw) + br("│", l))
-		case i == ly.logH:
-			sb.WriteString(br("├", b, l, d) + title(m.detailsTitle(), ly.rw, d, l, d) + br("┤", l, d))
-		default:
-			sb.WriteString(br("│", b, d) + fit(at(det, i-ly.logH-1), ly.rw) + br("│", d))
+	for y := 0; y < H; y++ {
+		x := 0
+		for _, p := range panes {
+			if y < p.y || y >= p.y+p.h {
+				continue
+			}
+			for ; x < p.x; x++ {
+				sb.WriteString(border(x, y))
+			}
+			var line string
+			if ls := lines[p.id]; y-p.y < len(ls) {
+				line = ls[y-p.y]
+			}
+			sb.WriteString(fit(line, p.w))
+			x = p.x + p.w
 		}
-		sb.WriteString("\n")
+		for ; x < W; x++ {
+			sb.WriteString(border(x, y))
+		}
+		if y < H-1 {
+			sb.WriteString("\n")
+		}
 	}
-	last := l // the side along the bottom, right of the tree
-	if !ly.side {
-		last = d
-	}
-	sb.WriteString(br("╰"+strings.Repeat("─", ly.lw), b) + br("┴", b, last) + br(strings.Repeat("─", ly.rw), last))
-	if ly.side {
-		sb.WriteString(br("┴", l, d) + br(strings.Repeat("─", ly.dw), d))
-	}
-	sb.WriteString(br("╯", last, d))
 	return sb.String()
 }
 
-func (m *model) detailsTitle() string {
-	if m.det.d != nil {
-		return "Commit " + shortHash(m.det.d.Hash)
+func (m *model) infoTitle() string {
+	switch d := m.det.d; {
+	case d == nil:
+		return "Commit"
+	case d.Wip != nil:
+		return "Uncommitted changes"
+	default:
+		return "Commit " + shortHash(d.Hash)
 	}
-	return "Details"
 }
 
-// detailsLines is the visible part of the details side, scrolled by det.offset.
-func (m *model) detailsLines(w, h int) []string {
+func (m *model) filesTitle() string {
+	d := m.det.d
+	if d == nil {
+		return "Files"
+	}
+	t := fmt.Sprintf("Files (%d)", d.fileCount())
+	if len(d.Parents) > 1 {
+		t += " vs first parent"
+	}
+	return t
+}
+
+// infoLines is the visible part of the info side, scrolled by det.offset.
+func (m *model) infoLines(w, h int) []string {
 	d := &m.det
 	var all []string
 	switch {
 	case d.err != nil:
 		all = []string{errStyle.Render(" " + d.err.Error())}
 	case d.d != nil:
-		all = detailLines(d.d, w)
+		all = infoLines(d.d, w)
 	case d.loading:
 		all = []string{" " + m.spinner.View() + dimStyle.Render("loading…")}
 	case d.want == "":
@@ -994,6 +1174,20 @@ func (m *model) detailsLines(w, h int) []string {
 	d.lines = len(all)
 	d.offset = clamp(d.offset, 0, max(len(all)-h, 0))
 	return all[d.offset:min(d.offset+h, len(all))]
+}
+
+// filesLines is the changed files as a tree.
+func (m *model) filesLines(w, h int) []string {
+	d := m.det.d
+	switch {
+	case d == nil:
+		return nil
+	case d.FilesError != "":
+		return []string{errStyle.Render(" " + d.FilesError)}
+	case d.fileCount() == 0:
+		return []string{dimStyle.Render(" no changed files")}
+	}
+	return m.files.lines(w, h, m.focus == focusFiles)
 }
 
 // fit cuts or pads a styled string to exactly w cells.

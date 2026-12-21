@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -418,7 +419,7 @@ func TestDetails(t *testing.T) {
 	}
 	v := ansi.Strip(m.View())
 	for _, s := range []string{"Commit " + shortHash(d.Hash), "Rework files", "A body that explains why.",
-		"Ada <ada@example.com>", "Changed files (4)", "R src/new.go ← src/old.go", "D gone.txt"} {
+		"Ada <ada@example.com>", "Files (4)", "R new.go ← src/old.go", "D gone.txt", "▾ src", "▾ docs"} {
 		if !strings.Contains(v, s) {
 			t.Errorf("no %q in:\n%s", s, v)
 		}
@@ -452,17 +453,28 @@ func TestDetailsUnderLog(t *testing.T) {
 	if ly.side || !strings.Contains(lines[1+ly.logH], "├─ Commit ") {
 		t.Errorf("no details divider at row %d:\n%s", 1+ly.logH, strings.Join(lines, "\n"))
 	}
-	// Scrolling the details with the keys stays within them.
-	m.focus = focusDetails
-	m.key("end")
-	if m.det.offset != max(m.det.lines-ly.detH, 0) {
-		t.Errorf("offset %d of %d lines in %d rows", m.det.offset, m.det.lines, ly.detH)
+	// The wheel scrolls the info, within its lines.
+	info := ly.panes[2]
+	if info.id != paneInfo || ly.infoH == 0 || ly.filesH == 0 || ly.infoH+1+ly.filesH != ly.detH {
+		t.Fatalf("commit side not split: %+v", ly)
 	}
-	// Clicking the details focuses them.
+	for i := 0; i < 20; i++ {
+		m.Update(tea.MouseMsg{X: info.x + 2, Y: info.y + 1, Button: tea.MouseButtonWheelDown})
+	}
+	if m.det.offset != max(m.det.lines-ly.infoH, 0) {
+		t.Errorf("offset %d of %d lines in %d rows", m.det.offset, m.det.lines, ly.infoH)
+	}
+	// Clicking the files focuses them, and a click on a row moves the cursor there.
 	m.focus = focusLog
-	m.Update(tea.MouseMsg{X: ly.lw + 5, Y: 1 + ly.logH + 2, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress})
-	if m.focus != focusDetails {
-		t.Errorf("focus %d after a click on the details", m.focus)
+	files := ly.panes[3]
+	m.Update(tea.MouseMsg{X: files.x + 2, Y: files.y + 1, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress})
+	if m.focus != focusFiles || m.files.cursor != 1 {
+		t.Errorf("focus %d, cursor %d after a click on the files", m.focus, m.files.cursor)
+	}
+	// Keys move in the tree.
+	m.key("down")
+	if m.files.cursor != 2 {
+		t.Errorf("cursor %d after down", m.files.cursor)
 	}
 }
 
@@ -470,7 +482,7 @@ func TestMergeDetails(t *testing.T) {
 	m := readyModel(t, testRepo(t))
 	m.log.cursor = 1 // merge feature/a
 	loadSelected(t, m)
-	if len(m.det.d.Parents) != 2 || !strings.Contains(ansi.Strip(strings.Join(detailLines(m.det.d, 60), "\n")), "parents ") {
+	if len(m.det.d.Parents) != 2 || !strings.Contains(ansi.Strip(strings.Join(infoLines(m.det.d, 60), "\n")), "parents ") {
 		t.Errorf("merge details %+v", m.det.d)
 	}
 }
@@ -488,7 +500,7 @@ func TestFocusedBorder(t *testing.T) {
 	}{
 		{focusBranches, []string{hi, hi, lo, lo}},
 		{focusLog, []string{lo, hi, hi, lo}},
-		{focusDetails, []string{lo, lo, hi, hi}},
+		{focusFiles, []string{lo, lo, hi, hi}},
 	} {
 		m.focus = c.focus
 		r := row()
@@ -800,7 +812,7 @@ func TestResizeGrowShrinkReset(t *testing.T) {
 		t.Fatalf("shrink: lw %d", g.lw)
 	}
 	m.key("=")
-	m.focus = focusDetails
+	m.focus = focusFiles
 	m.key(">")
 	if g := m.layout(); g.dw != auto.dw+resizeStep || !g.side {
 		t.Fatalf("details grow: dw %d, was %d", g.dw, auto.dw)
@@ -811,7 +823,7 @@ func TestResizeGrowShrinkReset(t *testing.T) {
 		t.Fatalf("log grow: dw %d, want %d", g.dw, auto.dw)
 	}
 	m.key("=")
-	if g := m.layout(); g != auto {
+	if g := m.layout(); !reflect.DeepEqual(g, auto) {
 		t.Fatalf("reset: %+v, want %+v", g, auto)
 	}
 }
@@ -832,7 +844,7 @@ func TestResizeMinimums(t *testing.T) {
 		t.Fatalf("branches max leaves log %d details %d", g.rw, g.dw)
 	}
 	m.key("=")
-	m.focus = focusDetails
+	m.focus = focusFiles
 	for i := 0; i < 100; i++ {
 		m.key("<")
 	}
@@ -904,13 +916,13 @@ func TestResizeHeightKeys(t *testing.T) {
 		t.Fatalf("log shrink: %+v", g)
 	}
 	m.key("=")
-	m.focus = focusDetails
+	m.focus = focusFiles
 	m.key(">")
 	if g := m.layout(); g.detH != auto.detH+resizeStep {
 		t.Fatalf("details grow: %+v, was %+v", g, auto)
 	}
 	m.key("=")
-	if g := m.layout(); g != auto {
+	if g := m.layout(); !reflect.DeepEqual(g, auto) {
 		t.Fatalf("reset: %+v, want %+v", g, auto)
 	}
 	m.focus = focusBranches // still widths
