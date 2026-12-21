@@ -78,7 +78,7 @@ describes what is built.
 - Log of the selected ref with graph, ref labels, author, date; paging; reload with `r`.
 - Details of the selected commit: message, author/committer, hash, parents (Info); changed files
   as a folder tree (Files); the colored diff of the selected file (Diff; `n`/`p` files, `]`/`[`
-  hunks, `w` wrap, `z` maximise); the uncommitted changes as a first log row; `H` for HEAD.
+  hunks, `w` wrap, `f` whole file, `z` maximise; line numbers in a gutter); the uncommitted changes as a first log row; `H` for HEAD.
 - (v0.2.0) Filters on the tree and the log; text selection mode (`m`).
 - Resizable sides: `<` / `>` shrink / grow the focused side by 2 columns, `=` resets; dragging a border
   with the mouse does the same. The horizontal split above the Diff (or, below 130 columns, between the log and

@@ -108,6 +108,7 @@ Keys:
   n, p              next / previous file (in the files and in the diff)
   ], [              next / previous hunk (in the diff)
   w                 wrap long lines in the diff, or cut them
+  f                 the diff shows the whole file, or only the changes
   z                 show the diff full screen / bring the other sides back
   / or `+"`"+`            filter the tree or the log; a space matches anything (in the box:
                     type, up/down move the list, enter keeps the filter, esc clears it)

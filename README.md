@@ -137,11 +137,17 @@ To select text with the mouse, press `m` (the status line shows "mouse off"), se
 The diff of the file selected in the files, from `git show` (a merge against its first parent).
 It follows the files cursor, a moment after it stops, and is kept like the details. Added lines
 are green and removed ones red, with a faint tint to the edge; hunk headers (`@@`) are cyan and
-the `diff --git` / `index` / `---` / `+++` lines dim.
+the `diff --git` / `index` / `---` / `+++` lines dim. A dim gutter on the left has the old and the
+new line number of every line, taken from the hunk headers (a removed line has only the old one,
+an added line only the new one; wrapped lines continue under a blank gutter).
 
 - `↑` `↓` `k` `j`, the page keys, `g` / `G` and the wheel scroll. `]` / `[` jump to the next /
   previous hunk, `n` / `p` to the next / previous file (the files cursor moves too), `w` wraps
   long lines instead of cutting them.
+- `f` switches between the changes with 3 lines of context and the whole file with the changes
+  marked, so the code around them can be read. The title says which ("· changes" / "· whole
+  file"), the mode stays while you move between files, and the diff stays at the same line of the
+  file. In the whole file `]` / `[` jump between the runs of changed lines.
 - `z` shows the diff on the whole screen, and brings the other sides back. `<` `>` move the
   split between the diff and what is above it; so does dragging its border.
 - A binary file shows "binary file". A diff is loaded up to 1 MiB (or 40,000 lines); past that
@@ -202,6 +208,7 @@ one and offers to restart. `tgit --update` does the same from the command line.
 | `n` `p` | next / previous file, in the files and in the diff |
 | `]` `[` | next / previous hunk, in the diff |
 | `w` | wrap long lines in the diff, or cut them |
+| `f` | the diff shows the whole file, or only the changes |
 | `z` | show the diff full screen / bring the other sides back |
 | `` ` `` / `/` | filter the tree or the log (see Filtering) |
 | `esc` | clear the filter, or turn the mouse back on; in the diff and the files, go back one side |
