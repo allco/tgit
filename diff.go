@@ -53,6 +53,7 @@ type diffRow struct {
 	text string
 	kind rowKind
 	cont bool // the continuation of a wrapped line
+	line int  // the line of the diff it belongs to
 }
 
 // diffRows is the diff cut into rows for one width.
@@ -89,22 +90,24 @@ func buildRows(res *diffResult, w int, wrap bool) *diffRows {
 	v := &diffRows{res: res, w: w, wrap: wrap}
 	tw := max(w-1, 1)
 	inHunk := false
+	n := 0 // the line being cut
 	add := func(text string, kind rowKind) {
 		if kind == rowHunk {
 			v.hunks = append(v.hunks, len(v.rows))
 		}
 		if !wrap || ansi.StringWidth(text) <= tw {
-			v.rows = append(v.rows, diffRow{text: text, kind: kind})
+			v.rows = append(v.rows, diffRow{text: text, kind: kind, line: n})
 			return
 		}
 		for i, part := range strings.Split(ansi.Hardwrap(text, tw, true), "\n") {
-			v.rows = append(v.rows, diffRow{text: part, kind: kind, cont: i > 0})
+			v.rows = append(v.rows, diffRow{text: part, kind: kind, cont: i > 0, line: n})
 		}
 	}
 	for _, l := range res.Lines {
 		var kind rowKind
 		kind, inHunk = classify(l, inHunk)
 		add(l, kind)
+		n++
 	}
 	if res.Truncated {
 		add(fmt.Sprintf("… diff truncated: only the first %d KiB (or %d lines) are loaded", diffCap>>10, diffMaxLines), rowNote)
@@ -211,10 +214,7 @@ func (m *model) diffLines(w, h int) []string {
 		d.rows, d.offset = 0, 0
 		return []string{msg}
 	}
-	if d.view == nil || d.view.res != d.res || d.view.w != w || d.view.wrap != d.wrap {
-		d.view = buildRows(d.res, w, d.wrap)
-	}
-	rows := d.view.rows
+	rows := m.diffView(w).rows
 	d.rows = len(rows)
 	d.offset = clamp(d.offset, 0, max(len(rows)-h, 0))
 	var lines []string
@@ -231,6 +231,18 @@ var (
 	headerRowStyle = dimStyle
 	noteRowStyle   = dimStyle.Italic(true)
 )
+
+// diffView is the loaded diff cut for a pane w cells wide; nil when there is none.
+func (m *model) diffView(w int) *diffRows {
+	d := &m.diff
+	if d.res == nil {
+		return nil
+	}
+	if d.view == nil || d.view.res != d.res || d.view.w != w || d.view.wrap != d.wrap {
+		d.view = buildRows(d.res, w, d.wrap)
+	}
+	return d.view
+}
 
 // styleRow draws a row: a margin and the text, cut to the width. Added and removed lines are
 // green and red, filled to the right edge with a faint tint of the color. The style is put on
@@ -254,7 +266,8 @@ func styleRow(r diffRow, w int) string {
 
 func (m *model) diffKey(k string) tea.Cmd {
 	d := &m.diff
-	page := max(m.layout().diffH-1, 1)
+	ly := m.layout()
+	page := max(ly.diffH-1, 1)
 	switch k {
 	case "up", "k":
 		d.offset--
@@ -270,7 +283,54 @@ func (m *model) diffKey(k string) tea.Cmd {
 		d.offset = d.rows
 	case "left", "h", "esc":
 		m.focus = focusFiles
+	case "n":
+		m.files.step(1)
+	case "p":
+		m.files.step(-1)
+	case "]", "[":
+		if v := m.diffView(ly.diffW); v != nil {
+			d.offset = nextHunk(v.hunks, d.offset, k == "]")
+		}
+	case "w":
+		m.toggleWrap(ly.diffW)
 	}
-	d.offset = clamp(d.offset, 0, max(d.rows-m.layout().diffH, 0))
+	d.offset = clamp(d.offset, 0, max(d.rows-ly.diffH, 0))
 	return nil
+}
+
+// nextHunk is the row of the first hunk after row offset (forward), or of the last one before it;
+// offset itself when there is none.
+func nextHunk(hunks []int, offset int, forward bool) int {
+	if forward {
+		for _, h := range hunks {
+			if h > offset {
+				return h
+			}
+		}
+		return offset
+	}
+	for i := len(hunks) - 1; i >= 0; i-- {
+		if hunks[i] < offset {
+			return hunks[i]
+		}
+	}
+	return offset
+}
+
+// toggleWrap wraps long lines or cuts them, keeping the line at the top of the pane there.
+func (m *model) toggleWrap(w int) {
+	d := &m.diff
+	top := -1
+	if v := m.diffView(w); v != nil && d.offset < len(v.rows) {
+		top = v.rows[d.offset].line
+	}
+	d.wrap = !d.wrap
+	if v := m.diffView(w); v != nil && top >= 0 {
+		for i, r := range v.rows {
+			if r.line == top {
+				d.offset = i
+				break
+			}
+		}
+	}
 }

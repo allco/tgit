@@ -653,6 +653,10 @@ func (m *model) filesKey(k string) tea.Cmd {
 		}
 	case "esc":
 		m.focus = focusLog
+	case "n":
+		t.step(1)
+	case "p":
+		t.step(-1)
 	}
 	return nil
 }

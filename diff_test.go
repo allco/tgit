@@ -203,3 +203,111 @@ func TestDiffColors(t *testing.T) {
 		t.Error("rows without wrap")
 	}
 }
+
+// hunksRepo has a commit that changes two files; one of them in two places far apart.
+func hunksRepo(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	run(t, dir, "init", "-q", "-b", "main")
+	var lines []string
+	for i := 1; i <= 60; i++ {
+		lines = append(lines, "line "+strings.Repeat("x", i%7)+" "+string(rune('a'+i%26)))
+	}
+	write(t, dir, "a.txt", strings.Join(lines, "\n")+"\n")
+	write(t, dir, "b.txt", "b\n")
+	run(t, dir, "add", "-A")
+	commit(t, dir, "first")
+	lines[2] = "changed near the top " + strings.Repeat("long ", 30)
+	lines[50] = "changed near the end"
+	write(t, dir, "a.txt", strings.Join(lines, "\n")+"\n")
+	write(t, dir, "b.txt", "b2\n")
+	run(t, dir, "add", "-A")
+	commit(t, dir, "second")
+	return dir
+}
+
+func TestDiffKeys(t *testing.T) {
+	m := readyModel(t, hunksRepo(t))
+	m.Update(tea.WindowSizeMsg{Width: 160, Height: 30}) // a short diff pane
+	loadSelected(t, m)
+	loadDiffNow(t, m)
+	m.focus = focusDiff
+	ly := m.layout()
+	v := m.diffView(ly.diffW)
+	if m.diff.req.path != "a.txt" || len(v.hunks) != 2 {
+		t.Fatalf("diff of %s with %d hunks", m.diff.req.path, len(v.hunks))
+	}
+	_ = m.View() // sets the number of rows
+	if m.diff.rows <= ly.diffH {
+		t.Fatalf("the diff (%d rows) fits in %d rows", m.diff.rows, ly.diffH)
+	}
+	// ] goes to the next hunk, [ back; at the ends they stay
+	m.key("]")
+	if m.diff.offset != v.hunks[0] {
+		t.Errorf("] -> %d, hunks %v", m.diff.offset, v.hunks)
+	}
+	m.key("]")
+	want := min(v.hunks[1], max(m.diff.rows-ly.diffH, 0))
+	if m.diff.offset != want {
+		t.Errorf("] again -> %d, want %d", m.diff.offset, want)
+	}
+	m.key("]")
+	if m.diff.offset != want {
+		t.Errorf("] past the last hunk moved to %d", m.diff.offset)
+	}
+	m.key("[")
+	if m.diff.offset != v.hunks[0] {
+		t.Errorf("[ -> %d", m.diff.offset)
+	}
+	m.key("[")
+	m.key("g")
+	if m.diff.offset != 0 {
+		t.Errorf("g -> %d", m.diff.offset)
+	}
+
+	// w wraps the long line: more rows, and the same line stays at the top
+	before := m.diff.rows
+	m.key("w")
+	_ = m.View()
+	if !m.diff.wrap || m.diff.rows <= before || !strings.Contains(ansi.Strip(m.View()), "· wrap") {
+		t.Errorf("wrap: %v, rows %d -> %d", m.diff.wrap, before, m.diff.rows)
+	}
+	m.key("w")
+	_ = m.View()
+	if m.diff.wrap || m.diff.rows != before {
+		t.Errorf("unwrap: %v rows %d", m.diff.wrap, m.diff.rows)
+	}
+	m.key("w") // wrap on: it stays on for the next file
+	m.key("end")
+	m.key("w")
+	_ = m.View()
+	if m.diff.offset > max(m.diff.rows-ly.diffH, 0) {
+		t.Errorf("offset %d after unwrap, %d rows", m.diff.offset, m.diff.rows)
+	}
+	m.key("w")
+
+	// n and p go to the next and previous file, in the diff and in the tree
+	m.key("n")
+	loadDiffNow(t, m)
+	if m.diff.req.path != "b.txt" || m.files.currentFile().file.Path != "b.txt" {
+		t.Errorf("n: diff of %s, tree on %+v", m.diff.req.path, m.files.current())
+	}
+	if !m.diff.wrap {
+		t.Error("wrap not kept for the next file")
+	}
+	m.key("n") // no next file: stays
+	if m.files.currentFile().file.Path != "b.txt" {
+		t.Error("n past the last file moved")
+	}
+	m.key("p")
+	loadDiffNow(t, m)
+	if m.diff.req.path != "a.txt" || m.diff.offset != 0 {
+		t.Errorf("p: diff of %s at %d", m.diff.req.path, m.diff.offset)
+	}
+	// the same keys work from the tree
+	m.focus = focusFiles
+	m.key("n")
+	if m.files.currentFile().file.Path != "b.txt" {
+		t.Error("n in the tree")
+	}
+}
