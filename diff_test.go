@@ -584,10 +584,26 @@ func TestToggleFull(t *testing.T) {
 	if cmd := m.key("f"); cmd != nil || m.diff.res != few {
 		t.Errorf("changes-only not served from the cache (cmd %v)", cmd != nil)
 	}
-	if m.diffFull || strings.Contains(ansi.Strip(m.View()), "whole file") {
+	if m.diffFull || strings.Contains(ansi.Strip(m.View()), "· whole file") {
 		t.Error("still whole file")
 	}
 	if got := m.topLine(ly.diffW); top > 0 && got < top-3 {
 		t.Errorf("top line %d, was %d", got, top)
 	}
+}
+
+func TestShowDiffModes(t *testing.T) {
+	if os.Getenv("TGIT_SHOW") == "" {
+		t.Skip("TGIT_SHOW=1 prints the screen")
+	}
+	m := readyModel(t, hunksRepo(t))
+	m.Update(tea.WindowSizeMsg{Width: 110, Height: 30})
+	loadSelected(t, m)
+	loadDiffNow(t, m)
+	m.focus = focusDiff
+	t.Logf("changes only\n%s", m.View())
+	drive(m, m.key("f"))
+	_ = m.View()
+	m.key("]")
+	t.Logf("whole file\n%s", m.View())
 }
