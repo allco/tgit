@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"path/filepath"
+	"reflect"
 	"sort"
 	"strings"
 	"time"
@@ -60,10 +61,14 @@ type repoMsg struct {
 }
 
 type refsMsg struct {
-	refs []Ref
-	head Head
-	err  error
+	refs   []Ref
+	head   Head
+	status *Status // the uncommitted changes; nil when there are none, or git status failed
+	err    error
 }
+
+// statusMsg is a fresh status of the work tree, after the terminal got the focus back.
+type statusMsg struct{ status *Status }
 
 type logMsg struct {
 	gen     int
@@ -112,6 +117,7 @@ type logState struct {
 	offset   int
 	keepHash string   // after a reload, put the cursor back on this commit
 	match    *matcher // the filter; nil for none
+	wip      *Status  // the uncommitted changes, shown as the first row; nil when not shown
 	view     []int    // with a filter: the indexes in commits of the matching ones
 }
 
@@ -131,6 +137,8 @@ type model struct {
 
 	refs   []Ref
 	head   Head
+	status *Status // the uncommitted changes (nil when none)
+	statRv int     // bumped when the status changes
 	byHash map[string][]*Ref
 	tree   *branchTree
 	log    logState
@@ -197,7 +205,8 @@ func (m *model) refsCmd() tea.Cmd {
 	root := m.root
 	return func() tea.Msg {
 		refs, head, err := loadRefs(root)
-		return refsMsg{refs, head, err}
+		st, _ := loadStatus(root)
+		return refsMsg{refs, head, st, err}
 	}
 }
 
@@ -205,7 +214,55 @@ func (m *model) refsCmd() tea.Cmd {
 func (m *model) showRev(rev string) tea.Cmd {
 	gen := m.log.gen + 1
 	m.log = logState{rev: rev, gen: gen, match: m.log.match}
+	m.log.wip = m.wipFor(rev)
 	return m.loadPage()
+}
+
+// wipFor is the uncommitted changes the log of rev shows as its first row: only for HEAD, and
+// the checked-out branch, and only when there are some.
+func (m *model) wipFor(rev string) *Status {
+	if rev == "HEAD" || (m.head.Branch != "" && rev == "refs/heads/"+m.head.Branch) {
+		return m.status
+	}
+	return nil
+}
+
+// setStatus takes a new status of the work tree. The selection stays where it was: when the row
+// of the uncommitted changes appears or goes, the rows under it move.
+func (m *model) setStatus(st *Status) {
+	if st != nil && st.empty() {
+		st = nil
+	}
+	if !reflect.DeepEqual(st, m.status) {
+		m.statRv++
+		for k := range m.dcache { // the diffs of uncommitted files may have changed
+			if !strings.HasPrefix(k, "0\x00") {
+				delete(m.dcache, k)
+			}
+		}
+		if m.diff.req.wip() {
+			m.diff.want = "\x00stale"
+		}
+	}
+	m.status = st
+	m.syncWip()
+}
+
+// syncWip puts the uncommitted changes in the log, or takes them out, as the log's rev and the
+// status say.
+func (m *model) syncWip() {
+	l := &m.log
+	had, wasOn := l.wipRow(), l.onWip()
+	l.wip = m.wipFor(l.rev)
+	switch has := l.wipRow(); {
+	case has && !had:
+		l.cursor++
+	case had && !has && !wasOn:
+		l.cursor--
+	case had && !has:
+		l.cursor = 0
+	}
+	l.cursor = clamp(l.cursor, 0, l.n()-1)
 }
 
 // loadPage loads the next page of the log, unless one is loading or all is loaded.
@@ -275,7 +332,10 @@ func (m *model) syncFiles() {
 // cache, else after the same short pause as the tree, so scrolling the log stays quick.
 func (m *model) syncDetails() tea.Cmd {
 	hash := ""
-	if c := m.log.current(); c != nil {
+	onWip := m.log.onWip()
+	if onWip {
+		hash = fmt.Sprintf("wip:%d", m.statRv) // what the work tree is now
+	} else if c := m.log.current(); c != nil {
 		hash = c.Hash
 	}
 	if hash == m.det.want {
@@ -283,6 +343,10 @@ func (m *model) syncDetails() tea.Cmd {
 	}
 	m.det = detState{want: hash, gen: m.det.gen + 1}
 	if hash == "" {
+		return nil
+	}
+	if onWip {
+		m.det.d = wipDetails(m.log.wip, m.head)
 		return nil
 	}
 	if d, ok := m.cache[hash]; ok {
@@ -303,7 +367,7 @@ func (m *model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	}
 	switch msg := msg.(type) {
 	case detailsWantMsg:
-		if msg.gen == m.det.gen && m.det.want != "" {
+		if msg.gen == m.det.gen && m.det.want != "" && m.det.d == nil {
 			root, hash := m.root, m.det.want
 			return m, func() tea.Msg {
 				d, err := loadDetails(root, hash)
@@ -343,6 +407,7 @@ func (m *model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		m.refs, m.head = msg.refs, msg.head
+		m.setStatus(msg.status)
 		m.byHash = make(map[string][]*Ref)
 		for i := range m.refs {
 			r := &m.refs[i]
@@ -355,6 +420,17 @@ func (m *model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				rev = "HEAD"
 			}
 			return m, m.showRev(rev)
+		}
+	case statusMsg:
+		m.setStatus(msg.status)
+	case tea.FocusMsg: // back from another window: the files may have changed
+		if m.root == "" {
+			return m, nil
+		}
+		root := m.root
+		return m, func() tea.Msg {
+			st, _ := loadStatus(root)
+			return statusMsg{st}
 		}
 	case logMsg:
 		return m, m.gotLog(msg)
@@ -408,7 +484,7 @@ func (m *model) gotLog(msg logMsg) tea.Cmd {
 	l.done = len(msg.commits) < pageSize
 	if l.keepHash != "" {
 		for i := 0; i < l.n(); i++ {
-			if l.commits[l.at(i)].Hash == l.keepHash {
+			if ci := l.at(i); ci >= 0 && l.commits[ci].Hash == l.keepHash {
 				l.cursor, l.keepHash = i, ""
 				break
 			}
@@ -1413,9 +1489,9 @@ func (m *model) logRows(w, h int) []string {
 	switch {
 	case l.err != nil:
 		return []string{errStyle.Render(" " + l.err.Error())}
-	case len(l.commits) == 0 && l.loading:
+	case len(l.commits) == 0 && l.loading && !l.wipRow():
 		return []string{" " + m.spinner.View() + dimStyle.Render("loading…")}
-	case len(l.commits) == 0:
+	case len(l.commits) == 0 && l.n() == 0:
 		return []string{dimStyle.Render(" no commits yet")}
 	case l.n() == 0 && l.loading:
 		return []string{" " + m.spinner.View() + dimStyle.Render("searching…")}
@@ -1432,7 +1508,9 @@ func (m *model) logRows(w, h int) []string {
 	if l.match == nil {
 		gw = 0
 		for i := l.offset; i < end; i++ {
-			gw = max(gw, len(l.rows[i]))
+			if ci := l.at(i); ci >= 0 {
+				gw = max(gw, len(l.rows[ci]))
+			}
 		}
 		gw = min(gw+1, max(w/3, 4))
 	}
@@ -1449,7 +1527,6 @@ func (m *model) logRows(w, h int) []string {
 	var lines []string
 	for i := l.offset; i < end; i++ {
 		ci := l.at(i)
-		c := l.commits[ci]
 		sel := i == l.cursor
 		mark := " "
 		if sel {
@@ -1458,6 +1535,11 @@ func (m *model) logRows(w, h int) []string {
 				mark = cursorMark
 			}
 		}
+		if ci < 0 { // the uncommitted changes
+			lines = append(lines, mark+m.wipRowLine(l.wip, sel, gw, w-1-gw))
+			continue
+		}
+		c := l.commits[ci]
 		base := lipgloss.NewStyle()
 		if sel {
 			base = selStyle
@@ -1480,6 +1562,21 @@ func (m *model) logRows(w, h int) []string {
 		lines = append(lines, " "+m.spinner.View()+dimStyle.Render("loading more…"))
 	}
 	return lines
+}
+
+// wipRowLine is the fake first row of the log: a hollow circle where a commit's dot would be,
+// and the text dimmed and slanted, as it isn't a commit.
+func (m *model) wipRowLine(st *Status, selected bool, gw, w int) string {
+	n := st.Count()
+	text := fmt.Sprintf("%s (%d files)", wipText, n)
+	if n == 1 {
+		text = wipText + " (1 file)"
+	}
+	style := dimStyle.Italic(true)
+	if selected {
+		style = selStyle.Italic(true)
+	}
+	return fit(dimStyle.Render("◌"), max(gw, 1)) + fit(style.Render(text), max(w, 1))
 }
 
 // labels are the branches and tags at a commit, put in front of its subject: HEAD's branch
@@ -1536,6 +1633,8 @@ func (m *model) statusLine() string {
 	}
 	if c := m.log.current(); c != nil {
 		left += "  " + hashStyle.Render(shortHash(c.Hash))
+	} else if m.log.onWip() {
+		left += "  " + dimStyle.Render("uncommitted")
 	}
 	hints := "tab next side · ` filter · r refresh · ? help · q quit "
 	if m.editing() != nil {

@@ -45,7 +45,7 @@ func main() {
 		dir = flag.Arg(0)
 	}
 
-	opts := []tea.ProgramOption{tea.WithAltScreen()}
+	opts := []tea.ProgramOption{tea.WithAltScreen(), tea.WithReportFocus()}
 	if !*noMouse {
 		opts = append(opts, tea.WithMouseCellMotion())
 	}

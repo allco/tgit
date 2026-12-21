@@ -138,16 +138,36 @@ func (f *filterBox) render(w int, info string) string {
 
 // ---- the log, filtered ----
 
-// n is the number of rows the log shows: every commit, or the matching ones.
-func (l *logState) n() int {
-	if l.match == nil {
-		return len(l.commits)
+// wipText is the fake first row of the log; a filter hides it unless it matches this.
+const wipText = "Uncommitted changes"
+
+// wipRow says whether the first row is the uncommitted changes.
+func (l *logState) wipRow() bool { return l.wip != nil && l.match.match(wipText) }
+
+// onWip says whether the cursor is on the uncommitted changes.
+func (l *logState) onWip() bool { return l.cursor == 0 && l.wipRow() }
+
+// extra is the rows in front of the commits: 1 for the uncommitted changes, else 0.
+func (l *logState) extra() int {
+	if l.wipRow() {
+		return 1
 	}
-	return len(l.view)
+	return 0
 }
 
-// at is the index in commits of row i; -1 when there is no such row.
+// n is the number of rows the log shows: the uncommitted changes, and every commit or the
+// matching ones.
+func (l *logState) n() int {
+	if l.match == nil {
+		return len(l.commits) + l.extra()
+	}
+	return len(l.view) + l.extra()
+}
+
+// at is the index in commits of row i; -1 when there is no such row, or it is not a commit (the
+// uncommitted changes).
 func (l *logState) at(i int) int {
+	i -= l.extra()
 	if l.match != nil {
 		if i < 0 || i >= len(l.view) {
 			return -1
@@ -160,7 +180,7 @@ func (l *logState) at(i int) int {
 	return i
 }
 
-// current is the commit under the cursor, or nil.
+// current is the commit under the cursor, or nil (on the uncommitted changes, or without rows).
 func (l *logState) current() *Commit {
 	if i := l.at(l.cursor); i >= 0 {
 		return &l.commits[i]
@@ -179,7 +199,7 @@ func (l *logState) setMatch(mt *matcher) {
 	l.appendView(0)
 	l.cursor = 0
 	for i := 0; i < l.n(); i++ {
-		if l.commits[l.at(i)].Hash == keep {
+		if ci := l.at(i); ci >= 0 && l.commits[ci].Hash == keep {
 			l.cursor = i
 			break
 		}
