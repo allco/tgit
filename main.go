@@ -101,7 +101,8 @@ Keys:
                     type, up/down move the list, enter keeps the filter, esc clears it)
   esc               clear the filter, or turn the mouse back on
   m                 mouse off / on; off leaves it to the terminal, so text can be selected
-  < >, =            shrink / grow the focused side (or drag a border); = resets the widths
+  < >, =            shrink / grow the focused side (or drag a border); = resets the sizes
+                    (details under the log: the log and details change the split's height)
   r                 reload branches and the log
   u                 update to a newer release, when the status line shows one
   ?                 help

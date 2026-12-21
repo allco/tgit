@@ -156,14 +156,14 @@ one and offers to restart. `tgit --update` does the same from the command line.
 | `` ` `` / `/` | filter the tree or the log (see Filtering) |
 | `esc` | clear the filter, or turn the mouse back on |
 | `m` | mouse off / on; off leaves the mouse to the terminal, so you can select text |
-| `<` `>` / `=` | shrink / grow the focused side (branches, details on the right; the log takes from them); `=` resets the widths. Widths last for the session |
+| `<` `>` / `=` | shrink / grow the focused side (branches, details on the right; the log takes from them); `=` resets the sizes. With the details under the log (narrower than 130 columns) `<` `>` on the log or the details move the horizontal split by 2 rows. Sizes last for the session |
 | `r` | reload the branches and the log |
 | `u` | update to a newer release, when the status line shows one |
 | `?` | help |
 | `q` / `ctrl+c` | quit |
 
 Mouse: a click focuses a side and selects a row (a second click opens or closes a folder), and
-the wheel moves through the side it is over. Drag the border between two sides to resize them.
+the wheel moves through the side it is over. Drag the border between two sides to resize them, the horizontal one between the log and the details too.
 
 ## Development
 
