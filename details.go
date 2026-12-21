@@ -106,6 +106,8 @@ var statusStyles = map[string]lipgloss.Style{
 	"R": lipgloss.NewStyle().Foreground(lipgloss.Color("141")),
 	"C": lipgloss.NewStyle().Foreground(lipgloss.Color("141")),
 	"T": lipgloss.NewStyle().Foreground(lipgloss.Color("220")),
+	"U": lipgloss.NewStyle().Foreground(lipgloss.Color("196")).Bold(true),
+	"?": lipgloss.NewStyle().Foreground(lipgloss.Color("44")),
 }
 
 // detailLines renders d for a side w cells wide: the message (wrapped), the people and dates,
