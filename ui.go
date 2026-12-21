@@ -1727,7 +1727,7 @@ var helpKeys = [][2]string{
 	{"m", "mouse off / on: off lets the terminal select text"},
 	{"< >  =", "shrink / grow the focused side (the border can be dragged); = resets the sizes"},
 	{"+ -", "in the files: grow / shrink them against the commit info above"},
-	{"r", "reload branches, the log and the uncommitted changes"},
+	{"r", "reload now (tgit also syncs with the disk every 3 s)"},
 	{"u", "update to a newer release, when the status line shows one"},
 	{"?", "this help"},
 	{"q  ctrl+c", "quit"},

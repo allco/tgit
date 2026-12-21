@@ -117,7 +117,8 @@ Keys:
   < >, =            shrink / grow the focused side (or drag a border); = resets the sizes
                     (the diff and the log change the height of the split between them)
   + -               in the files: grow / shrink them against the commit info above them
-  r                 reload branches, the log and the uncommitted changes
+  r                 reload branches, the log and the uncommitted changes (tgit also
+                    checks the disk every 3 seconds and reloads what changed)
   u                 update to a newer release, when the status line shows one
   ?                 help
   q, ctrl+c         quit

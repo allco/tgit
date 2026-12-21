@@ -170,7 +170,15 @@ work tree is clean, and a log filter hides it unless it matches. Selecting it sh
 
 `r` refreshes it, and so does the terminal getting the focus back (when the terminal reports
 that), so changes made in your editor show up when you come back. The selection stays on its
-commit when the row appears or goes. This view is read only: nothing is staged or committed.
+commit when the row appears or goes. Every 3 seconds tgit also checks the disk (see below). This view is read only: nothing is staged or committed.
+
+**Sync with the disk.** Every 3 seconds, in the background, tgit compares the refs, HEAD and
+`git status` (with the size and time of each changed file) with the last look. New commits,
+branches created, deleted or checked out, fetches, edits, staging and unstaging made outside
+tgit show up without pressing `r`. Nothing moves: the cursor, scroll, details and diff stay
+where they are, and new commits appear above the selection. It does nothing while a filter is
+being edited, and pauses while the terminal is unfocused (when it reports that); it checks at
+once when the focus returns. Errors are ignored until the next check.
 
 `H` goes to HEAD: it selects the checked-out branch (or the `HEAD` row when detached) in the
 tree, shows its log, clears the filters, and puts the cursor on the uncommitted changes, or on

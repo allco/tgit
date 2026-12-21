@@ -48,6 +48,13 @@ describes what is built.
   `git diff --cached`, `git diff`, and for untracked files the file read by tgit and shown as
   additions. The status is read with the refs, on `r`, and when the terminal reports that it got
   the focus back (bubbletea's focus reporting). Read only.
+- **Sync with the disk**: every 3 s (`syncEvery`, no setting) a command off the UI thread hashes
+  `for-each-ref`, HEAD and `status --porcelain=v1 -z` (plus size and mtime of each listed file,
+  as status does not change when a modified file is edited again). Unchanged: nothing happens.
+  Refs or HEAD changed: the quiet `reload` (refs and a replacement of the log's loaded commits
+  that keeps cursor by hash, scroll, details and diff). Only the work tree changed: a status
+  refresh. Skipped while a filter is edited or a check runs; paused while unfocused, one check
+  when the focus returns; errors ignored.
 - **`H`** goes to HEAD: selects the checked-out branch (or the HEAD node), shows its log, clears
   the filters and puts the cursor on the first row.
 - **The log** of a selection is `git log --topo-order <ref>` (only that branch's history), read
