@@ -134,6 +134,9 @@ type model struct {
 	det    detState
 	cache  map[string]*Details // details already loaded, by hash; cleared on reload
 	focus  focusPane
+	bwSet  int  // branches width chosen by the user, 0 = automatic
+	dwSet  int  // details width (when on the right) chosen by the user, 0 = automatic
+	drag   int  // border being dragged with the mouse: 0 none, 1 branches|log, 2 log|details
 	help   bool
 	err    string // the last error, shown in the status line
 	flash  string // a short note in the status line ("mouse off"), cleared after a while
@@ -538,6 +541,15 @@ func (m *model) key(k string) tea.Cmd {
 		return nil
 	case "r":
 		return m.reload()
+	case "<":
+		m.resizeFocused(-resizeStep)
+		return nil
+	case ">":
+		m.resizeFocused(resizeStep)
+		return nil
+	case "=":
+		m.bwSet, m.dwSet = 0, 0
+		return nil
 	}
 	switch m.focus {
 	case focusBranches:
@@ -649,6 +661,9 @@ func (m *model) mouse(msg tea.MouseMsg) tea.Cmd {
 		return nil
 	}
 	ly := m.layout()
+	if m.dragBorder(msg, ly) {
+		return nil
+	}
 	pane, row := ly.at(msg.X, msg.Y)
 	if pane < 0 {
 		return nil
@@ -728,10 +743,24 @@ const sideDetailsWidth = 130 // from this width on, the details are a column
 func (m *model) layout() layout {
 	ly := layout{h: max(m.height-3, 1)}
 	bw := m.branchWidth()
+	side := m.width >= sideDetailsWidth
+	if m.bwSet > 0 && m.width >= minWidth {
+		// the chosen width, kept so that the log (and the details) stay usable
+		var room int
+		if side {
+			room = m.width - minLogW - minDetailsW - 3
+		} else {
+			room = m.width - minLogUnder - 2
+		}
+		bw = clamp(m.bwSet, minBranchW+1, max(room, minBranchW+1))
+	}
 	ly.lw = bw - 1
-	if m.width >= sideDetailsWidth {
+	if side {
 		ly.side = true
 		ly.dw = clamp((m.width-bw)*2/5, 36, 70)
+		if m.dwSet > 0 {
+			ly.dw = clamp(m.dwSet, minDetailsW, max(m.width-bw-minLogW-3, minDetailsW))
+		}
 		ly.rw = m.width - bw - ly.dw - 3
 		ly.logH, ly.detH = ly.h, ly.h
 		return ly
@@ -765,6 +794,69 @@ func (ly layout) at(x, y int) (focusPane, int) {
 		return focusDetails, -1
 	}
 	return focusDetails, row - ly.logH - 1
+}
+
+// ---- resizing ----
+
+const (
+	resizeStep  = 2
+	minBranchW  = 16 // inner width of the branches
+	minDetailsW = 24 // inner width of the details, when on the right
+	minLogW     = 40 // inner width of the log, when the details are on the right
+	minLogUnder = 30 // the same, when the details are under it
+)
+
+// resizeFocused grows (d>0) or shrinks the focused side: the branches or the details by d columns;
+// the log by taking from the details (on the right) or from the branches.
+func (m *model) resizeFocused(d int) {
+	ly := m.layout()
+	switch {
+	case m.focus == focusBranches:
+		m.bwSet = ly.lw + 1 + d
+	case m.focus == focusDetails && ly.side:
+		m.dwSet = ly.dw + d
+	case m.focus == focusLog && ly.side:
+		m.dwSet = ly.dw - d
+	case m.focus == focusLog:
+		m.bwSet = ly.lw + 1 - d
+	}
+}
+
+// dragBorder moves a pane border with the left button. It says whether it used the event.
+func (m *model) dragBorder(msg tea.MouseMsg, ly layout) bool {
+	if msg.Button != tea.MouseButtonLeft {
+		if msg.Action == tea.MouseActionRelease {
+			m.drag = 0
+		}
+		return false
+	}
+	switch msg.Action {
+	case tea.MouseActionPress:
+		m.drag = 0
+		if msg.Y < 1 || msg.Y > ly.h {
+			return false
+		}
+		switch {
+		case msg.X == ly.lw+1:
+			m.drag = 1
+		case ly.side && msg.X == ly.lw+2+ly.rw:
+			m.drag = 2
+		}
+		return m.drag != 0
+	case tea.MouseActionMotion:
+		switch m.drag {
+		case 1:
+			m.bwSet = msg.X
+		case 2:
+			m.dwSet = m.width - 2 - msg.X
+		}
+		return m.drag != 0
+	case tea.MouseActionRelease:
+		was := m.drag != 0
+		m.drag = 0
+		return was
+	}
+	return false
 }
 
 func (m *model) branchWidth() int {
@@ -1193,6 +1285,7 @@ var helpKeys = [][2]string{
 	{"` /", "filter the tree or the log; a space matches anything"},
 	{"esc", "clear the filter (in the box, or on a filtered list)"},
 	{"m", "mouse off / on: off lets the terminal select text"},
+	{"< >  =", "shrink / grow the focused side (the border can be dragged); = resets the widths"},
 	{"r", "reload branches and the log"},
 	{"u", "update to a newer release, when the status line shows one"},
 	{"?", "this help"},
