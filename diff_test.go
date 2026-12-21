@@ -5,7 +5,9 @@ import (
 	"testing"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
+	"github.com/muesli/termenv"
 )
 
 // loadDiffNow loads the diff of the selected file, without the debounce.
@@ -145,5 +147,59 @@ func TestBinaryAndTruncatedRows(t *testing.T) {
 	v := buildRows(&diffResult{Lines: []string{"diff --git a/x b/x", "index 1..2", binaryNote}, Binary: true, Truncated: true}, 60, false)
 	if len(v.rows) != 4 || v.rows[2].kind != rowNote || !strings.Contains(v.rows[3].text, "truncated") {
 		t.Errorf("rows %+v", v.rows)
+	}
+}
+
+func TestDiffColors(t *testing.T) {
+	lipgloss.SetColorProfile(termenv.ANSI256)
+	defer lipgloss.SetColorProfile(termenv.Ascii)
+	res := &diffResult{Lines: []string{"diff --git a/x b/x", "--- a/x", "+++ b/x", "@@ -1,2 +1,2 @@", " same", "-old", "+new", `\ No newline at end of file`}}
+	rows := buildRows(res, 30, false).rows
+	want := []rowKind{rowHeader, rowHeader, rowHeader, rowHunk, rowCtx, rowDel, rowAdd, rowNote}
+	for i, r := range rows {
+		if r.kind != want[i] {
+			t.Errorf("row %d %q is kind %d, want %d", i, r.text, r.kind, want[i])
+		}
+	}
+	add, del := styleRow(rows[6], 30), styleRow(rows[5], 30)
+	if !strings.Contains(add, "38;5;120") || !strings.Contains(add, "48;5;22") || !strings.Contains(del, "38;5;217") || !strings.Contains(del, "48;5;52") {
+		t.Errorf("add %q del %q", add, del)
+	}
+	if lipgloss.Width(add) != 30 || lipgloss.Width(del) != 30 { // the tint runs to the right edge
+		t.Errorf("widths %d %d", lipgloss.Width(add), lipgloss.Width(del))
+	}
+	if h := styleRow(rows[3], 30); !strings.Contains(h, "38;5;44") {
+		t.Errorf("hunk %q", h)
+	}
+	if h := styleRow(rows[0], 30); !strings.Contains(h, "38;5;241") {
+		t.Errorf("header %q", h)
+	}
+	// "+++ b/x" is a header, not an addition: the lines before the first hunk are headers.
+	if rows[2].kind != rowHeader {
+		t.Error("+++ line taken for an addition")
+	}
+	// Clipped and wrapped rows keep whole escape sequences and the width.
+	long := &diffResult{Lines: []string{"@@ -1 +1 @@", "+" + strings.Repeat("wide 漢字 text ", 12), "-" + strings.Repeat("x", 100)}}
+	for _, wrap := range []bool{false, true} {
+		for _, w := range []int{7, 20, 33} {
+			for _, r := range buildRows(long, w, wrap).rows {
+				s := styleRow(r, w)
+				if lipgloss.Width(s) > w {
+					t.Errorf("wrap %v w %d: row of %d cells: %q", wrap, w, lipgloss.Width(s), s)
+				}
+				// every escape sequence that starts also ends (m): strip leaves no ESC
+				if strings.Contains(ansi.Strip(s), "\x1b") {
+					t.Errorf("cut escape in %q", s)
+				}
+			}
+		}
+	}
+	// wrapping: a long line becomes several rows of the same kind
+	wr := buildRows(long, 20, true).rows
+	if len(wr) < 8 || wr[1].kind != rowAdd || wr[2].kind != rowAdd || !wr[2].cont || wr[1].cont {
+		t.Errorf("wrapped rows: %+v", wr)
+	}
+	if len(buildRows(long, 20, false).rows) != 3 {
+		t.Error("rows without wrap")
 	}
 }

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
 )
 
@@ -223,9 +224,32 @@ func (m *model) diffLines(w, h int) []string {
 	return lines
 }
 
-// styleRow draws a row: a margin and the text, cut to the width.
+var (
+	addRowStyle    = lipgloss.NewStyle().Foreground(lipgloss.Color("120")).Background(lipgloss.Color("22"))
+	delRowStyle    = lipgloss.NewStyle().Foreground(lipgloss.Color("217")).Background(lipgloss.Color("52"))
+	hunkRowStyle   = lipgloss.NewStyle().Foreground(lipgloss.Color("44"))
+	headerRowStyle = dimStyle
+	noteRowStyle   = dimStyle.Italic(true)
+)
+
+// styleRow draws a row: a margin and the text, cut to the width. Added and removed lines are
+// green and red, filled to the right edge with a faint tint of the color. The style is put on
+// after the text is cut, so an escape sequence is never cut in two.
 func styleRow(r diffRow, w int) string {
-	return " " + ansi.Truncate(r.text, max(w-1, 0), "…")
+	text := ansi.Truncate(" "+r.text, max(w, 0), "…")
+	switch r.kind {
+	case rowAdd:
+		return addRowStyle.Render(text + strings.Repeat(" ", max(w-lipgloss.Width(text), 0)))
+	case rowDel:
+		return delRowStyle.Render(text + strings.Repeat(" ", max(w-lipgloss.Width(text), 0)))
+	case rowHunk:
+		return hunkRowStyle.Render(text)
+	case rowHeader:
+		return headerRowStyle.Render(text)
+	case rowNote:
+		return noteRowStyle.Render(text)
+	}
+	return text
 }
 
 func (m *model) diffKey(k string) tea.Cmd {
