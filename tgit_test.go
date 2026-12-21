@@ -331,11 +331,19 @@ func TestShow(t *testing.T) {
 	if os.Getenv("TGIT_SHOW") == "" {
 		t.Skip("TGIT_SHOW=1 prints the screen")
 	}
-	m := readyModel(t, filesRepo(t))
-	for _, w := range []int{150, 100} {
-		m.Update(tea.WindowSizeMsg{Width: w, Height: 26})
-		loadSelected(t, m)
-		t.Log("\n" + m.View())
+	m := readyModel(t, dirtyRepo(t))
+	for _, sz := range [][2]int{{160, 45}, {140, 40}, {100, 35}} {
+		m.Update(tea.WindowSizeMsg{Width: sz[0], Height: sz[1]})
+		for _, onWip := range []bool{true, false} {
+			m.focus = focusFiles
+			m.log.cursor = 0
+			if !onWip {
+				m.log.cursor = 1
+			}
+			loadSelected(t, m)
+			loadDiffNow(t, m)
+			t.Logf("%dx%d, %s\n%s", sz[0], sz[1], map[bool]string{true: "uncommitted changes", false: "a commit"}[onWip], m.View())
+		}
 	}
 }
 
