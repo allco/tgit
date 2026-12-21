@@ -1000,3 +1000,169 @@ func TestShowNarrow(t *testing.T) {
 	m.key(">")
 	fmt.Println(m.View())
 }
+
+func mouseDrag(m *model, x0, y0, x1, y1 int) {
+	m.Update(tea.MouseMsg{X: x0, Y: y0, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress})
+	m.Update(tea.MouseMsg{X: x1, Y: y1, Button: tea.MouseButtonLeft, Action: tea.MouseActionMotion})
+	m.Update(tea.MouseMsg{X: x1, Y: y1, Button: tea.MouseButtonLeft, Action: tea.MouseActionRelease})
+}
+
+func sizedModel(t *testing.T, w, h int) *model {
+	m := readyModel(t, testRepo(t))
+	m.Update(tea.WindowSizeMsg{Width: w, Height: h})
+	return m
+}
+
+func TestResizeDiffSplitKeys(t *testing.T) {
+	m := sizedModel(t, 160, 45)
+	auto := m.layout()
+	if !auto.side || auto.logH != auto.h*2/5 || auto.logH+1+auto.diffH != auto.h {
+		t.Fatalf("auto layout %+v", auto)
+	}
+	m.focus = focusDiff
+	m.key(">") // the diff grows, the row above shrinks
+	if g := m.layout(); g.diffH != auto.diffH+resizeStep || g.logH != auto.logH-resizeStep {
+		t.Fatalf("diff grow: %+v, was %+v", g, auto)
+	}
+	m.key("<")
+	m.key("<")
+	if g := m.layout(); g.diffH != auto.diffH-resizeStep {
+		t.Fatalf("diff shrink: %+v", g)
+	}
+	for i := 0; i < 100; i++ {
+		m.key(">")
+	}
+	if g := m.layout(); g.logH != minTopH || g.logH+1+g.diffH != g.h {
+		t.Fatalf("top minimum: %+v", g)
+	}
+	for i := 0; i < 100; i++ {
+		m.key("<")
+	}
+	if g := m.layout(); g.diffH != minDiffH || g.logH+1+g.diffH != g.h {
+		t.Fatalf("diff minimum: %+v", g)
+	}
+	m.key("=")
+	if g := m.layout(); !reflect.DeepEqual(g, auto) {
+		t.Fatalf("reset: %+v, want %+v", g, auto)
+	}
+	// the widths still work with the diff under them
+	m.focus = focusBranches
+	m.key(">")
+	if g := m.layout(); g.lw != auto.lw+resizeStep || g.logH != auto.logH {
+		t.Fatalf("branches: %+v", g)
+	}
+}
+
+func TestResizeDiffSplitByDrag(t *testing.T) {
+	m := sizedModel(t, 160, 45)
+	ly := m.layout()
+	y := ly.logH + 1 // the row of the border between the top row and the diff
+	mouseDrag(m, 70, y, 70, y+4)
+	if g := m.layout(); g.logH != ly.logH+4 || m.drag != 0 {
+		t.Fatalf("drag down: %+v", g)
+	}
+	y = m.layout().logH + 1
+	mouseDrag(m, 3, y, 3, 1) // on the branches' side of the border: far up stops at the minimum
+	if g := m.layout(); g.logH != minTopH {
+		t.Fatalf("drag up: %d", g.logH)
+	}
+	y = m.layout().logH + 1
+	mouseDrag(m, 3, y, 3, 200)
+	if g := m.layout(); g.diffH != minDiffH {
+		t.Fatalf("drag down far: %+v", g)
+	}
+	// the vertical borders still drag in the top row, and not below it
+	m.key("=")
+	ly = m.layout()
+	mouseDrag(m, ly.lw+1, 3, ly.lw+7, 3)
+	if g := m.layout(); g.lw != ly.lw+6 {
+		t.Fatalf("branches border: %+v", g)
+	}
+	before := m.layout()
+	m.Update(tea.MouseMsg{X: before.lw + 1, Y: before.logH + 4, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress})
+	if m.drag != 0 {
+		t.Error("a drag started on the diff")
+	}
+}
+
+func TestResizeInfoFilesSplit(t *testing.T) {
+	for _, c := range []struct {
+		w, h int
+		side bool
+	}{{160, 45, true}, {100, 40, false}} {
+		m := sizedModel(t, c.w, c.h)
+		auto := m.layout()
+		total := auto.infoH + 1 + auto.filesH
+		if auto.side != c.side || auto.infoH < minInfoH || auto.filesH < minFilesH || total != map[bool]int{true: auto.logH, false: auto.detH}[c.side] {
+			t.Fatalf("%dx%d auto: %+v", c.w, c.h, auto)
+		}
+		// + grows the files at the cost of the info, - the other way
+		m.focus = focusFiles
+		m.key("+")
+		if g := m.layout(); g.filesH != auto.filesH+resizeStep || g.infoH != auto.infoH-resizeStep {
+			t.Fatalf("%dx%d +: %+v, was %+v", c.w, c.h, g, auto)
+		}
+		m.key("=")
+		m.key("-")
+		if g := m.layout(); g.infoH != auto.infoH+resizeStep || g.filesH+1+g.infoH != total {
+			t.Fatalf("%dx%d -: %+v", c.w, c.h, g)
+		}
+		for i := 0; i < 50; i++ {
+			m.key("-")
+		}
+		if g := m.layout(); g.filesH != minFilesH || g.infoH+1+g.filesH != total {
+			t.Fatalf("%dx%d files minimum: %+v", c.w, c.h, g)
+		}
+		for i := 0; i < 50; i++ {
+			m.key("+")
+		}
+		if g := m.layout(); g.infoH != minInfoH || g.infoH+1+g.filesH != total {
+			t.Fatalf("%dx%d info minimum: %+v", c.w, c.h, g)
+		}
+		m.key("=")
+		if g := m.layout(); !reflect.DeepEqual(g, auto) {
+			t.Fatalf("%dx%d reset: %+v", c.w, c.h, g)
+		}
+		// drag the divider between info and files
+		y := auto.infoY + auto.infoH
+		x := auto.commitX + 3
+		mouseDrag(m, x, y, x, y+2)
+		if g := m.layout(); g.infoH != auto.infoH+2 || g.infoH+1+g.filesH != total {
+			t.Fatalf("%dx%d drag: %+v", c.w, c.h, g)
+		}
+		y = m.layout().infoY + m.layout().infoH
+		mouseDrag(m, x, y, x, 0) // far up: the info keeps its minimum
+		if g := m.layout(); g.infoH != minInfoH {
+			t.Fatalf("%dx%d drag up: %+v", c.w, c.h, g)
+		}
+		// a terminal resize keeps both halves usable
+		m.key("=")
+		m.key("+")
+		for _, h := range []int{40, 24, 16, 10, 8} {
+			m.Update(tea.WindowSizeMsg{Width: c.w, Height: h})
+			g := m.layout()
+			for _, p := range g.panes {
+				if p.w <= 0 || p.h <= 0 {
+					t.Errorf("%dx%d: pane %+v", c.w, h, p)
+				}
+			}
+			if g.infoH > 0 && (g.infoH < minInfoH || g.filesH < minFilesH) {
+				t.Errorf("%dx%d: info %d files %d", c.w, h, g.infoH, g.filesH)
+			}
+			_ = m.View()
+		}
+	}
+}
+
+func TestZoomHasNothingToDrag(t *testing.T) {
+	m := sizedModel(t, 160, 45)
+	m.key("z")
+	ly := m.layout()
+	for _, p := range [][2]int{{ly.lw + 1, 3}, {5, ly.logH + 1}, {ly.commitX + 3, ly.infoY + ly.infoH}} {
+		m.Update(tea.MouseMsg{X: p[0], Y: p[1], Button: tea.MouseButtonLeft, Action: tea.MouseActionPress})
+		if m.drag != 0 {
+			t.Errorf("a drag started at %v while zoomed", p)
+		}
+	}
+	m.Update(tea.MouseMsg{X: 20, Y: 20, Button: tea.MouseButtonWheelDown})
+}
