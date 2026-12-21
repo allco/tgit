@@ -234,6 +234,11 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if _, tick := msg.(spinner.TickMsg); tick {
 		return m, cmd
 	}
+	if _, size := msg.(tea.WindowSizeMsg); size {
+		// The terminal reflows what it had drawn when it is resized, and the renderer only
+		// redraws the lines that changed, so old borders stay behind at the right edge.
+		cmd = tea.Batch(cmd, tea.ClearScreen)
+	}
 	return m, tea.Batch(cmd, m.syncDetails())
 }
 
