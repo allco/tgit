@@ -54,6 +54,10 @@ describes what is built.
 - Log of the selected ref with graph, ref labels, author, date; paging; reload with `r`.
 - Details of the selected commit: message, author/committer, hash, parents, changed files.
 - (v0.2.0) Filters on the tree and the log; text selection mode (`m`).
+- Resizable sides: `<` / `>` shrink / grow the focused side by 2 columns, `=` resets; dragging a border
+  with the mouse does the same. Minimums: branches 16, log 40 (30 when the details are under it),
+  details 24; re-clamped on every layout, so a resize of the terminal keeps them. Per session, not saved
+  (tgit keeps no settings).
 - Keys, mouse (click, wheel), help overlay, status line, self-update.
 
 ## 3. Proposed next steps, simplest first
