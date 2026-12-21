@@ -85,7 +85,7 @@ func drive(m *model, cmd tea.Cmd) {
 		for _, c := range msg {
 			drive(m, c)
 		}
-	case nil, spinner.TickMsg, splashDoneMsg, updateTickMsg:
+	case nil, spinner.TickMsg, splashDoneMsg, updateTickMsg, syncTickMsg:
 	default:
 		_, next := m.Update(msg)
 		if _, isSel := msg.(selectMsg); isSel || next != nil {
@@ -98,6 +98,7 @@ func drive(m *model, cmd tea.Cmd) {
 func readyModel(t *testing.T, dir string) *model {
 	t.Helper()
 	m := newModel(dir)
+	m.sync.off = true
 	m.Update(tea.WindowSizeMsg{Width: 120, Height: 30})
 	root, err := findRepo(dir)
 	m.Update(repoMsg{root, err})

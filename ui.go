@@ -63,7 +63,8 @@ type repoMsg struct {
 type refsMsg struct {
 	refs   []Ref
 	head   Head
-	status *Status // the uncommitted changes; nil when there are none, or git status failed
+	status *Status  // the uncommitted changes; nil when there are none, or git status failed
+	snap   snapshot // taken before the refs were read, the base of the periodic check
 	err    error
 }
 
@@ -75,6 +76,7 @@ type logMsg struct {
 	skip    int
 	commits []Commit
 	err     error
+	replace int // not 0: these are the first commits of a quiet reload that asked for this many
 }
 
 type selectMsg struct{ gen int }
@@ -105,20 +107,21 @@ type detState struct {
 // ---- the log of the selected branch ----
 
 type logState struct {
-	rev      string // what is shown: a full ref name or HEAD
-	gen      int    // bumped when rev changes, so pages of an older rev are dropped
-	commits  []Commit
-	rows     []graphRow
-	g        graph
-	loading  bool
-	done     bool // every commit is loaded
-	err      error
-	cursor   int // a row of the log as shown (filtered or not)
-	offset   int
-	keepHash string   // after a reload, put the cursor back on this commit
-	match    *matcher // the filter; nil for none
-	wip      *Status  // the uncommitted changes, shown as the first row; nil when not shown
-	view     []int    // with a filter: the indexes in commits of the matching ones
+	rev       string // what is shown: a full ref name or HEAD
+	gen       int    // bumped when rev changes, so pages of an older rev are dropped
+	commits   []Commit
+	rows      []graphRow
+	g         graph
+	loading   bool
+	done      bool // every commit is loaded
+	err       error
+	cursor    int // a row of the log as shown (filtered or not)
+	offset    int
+	replacing bool     // a quiet reload is loading: its commits take the place of these
+	keepHash  string   // after a reload, put the cursor back on this commit
+	match     *matcher // the filter; nil for none
+	wip       *Status  // the uncommitted changes, shown as the first row; nil when not shown
+	view      []int    // with a filter: the indexes in commits of the matching ones
 }
 
 // ---- the model ----
@@ -138,7 +141,8 @@ type model struct {
 	refs     []Ref
 	head     Head
 	status   *Status // the uncommitted changes (nil when none)
-	statRv   int     // bumped when the status changes
+	sync     syncState
+	statRv   int // bumped when the status changes
 	byHash   map[string][]*Ref
 	tree     *branchTree
 	log      logState
@@ -191,7 +195,7 @@ func (m *model) Init() tea.Cmd {
 	if m.splashFor <= 0 {
 		m.splashMinDone, splash = true, nil
 	}
-	return tea.Batch(m.spinner.Tick, splash, m.upd.Init(),
+	return tea.Batch(m.spinner.Tick, splash, m.upd.Init(), m.syncTick(),
 		func() tea.Msg {
 			root, err := findRepo(dir)
 			return repoMsg{root, err}
@@ -205,9 +209,10 @@ func (m *model) loading() bool {
 func (m *model) refsCmd() tea.Cmd {
 	root := m.root
 	return func() tea.Msg {
+		snap, _ := takeSnapshot(root)
 		refs, head, err := loadRefs(root)
 		st, _ := loadStatus(root)
-		return refsMsg{refs, head, st, err}
+		return refsMsg{refs, head, st, snap, err}
 	}
 }
 
@@ -269,7 +274,7 @@ func (m *model) syncWip() {
 // loadPage loads the next page of the log, unless one is loading or all is loaded.
 func (m *model) loadPage() tea.Cmd {
 	l := &m.log
-	if l.loading || l.done || l.rev == "" {
+	if l.loading || l.replacing || l.done || l.rev == "" {
 		return nil
 	}
 	if l.rev == "HEAD" && m.head.Hash == "" { // no commits yet
@@ -280,13 +285,18 @@ func (m *model) loadPage() tea.Cmd {
 	root, rev, gen, skip := m.root, l.rev, l.gen, len(l.commits)
 	return func() tea.Msg {
 		commits, err := loadLog(root, rev, skip, pageSize)
-		return logMsg{gen, skip, commits, err}
+		return logMsg{gen: gen, skip: skip, commits: commits, err: err}
 	}
 }
 
 // reload reads the refs again and the log of the selected branch from the start, keeping the
-// cursors where they were.
-func (m *model) reload() tea.Cmd {
+// cursors where they were. A quiet reload (the periodic sync) also keeps the scroll of the log,
+// the details and the diff: the log stays on screen until the new one replaces it, and what is
+// cached by commit stays, since commits do not change.
+func (m *model) reload(quiet bool) tea.Cmd {
+	if quiet {
+		return tea.Batch(m.refsCmd(), m.replaceLog())
+	}
 	keep := ""
 	if c := m.log.current(); c != nil {
 		keep = c.Hash
@@ -366,6 +376,9 @@ func (m *model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if cmd, ok := m.diffUpdate(msg); ok {
 		return m, cmd
 	}
+	if cmd, ok := m.syncUpdate(msg); ok {
+		return m, cmd
+	}
 	switch msg := msg.(type) {
 	case detailsWantMsg:
 		if msg.gen == m.det.gen && m.det.want != "" && m.det.d == nil {
@@ -408,6 +421,9 @@ func (m *model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		m.refs, m.head = msg.refs, msg.head
+		if !msg.snap.empty() {
+			m.sync.snap = msg.snap
+		}
 		m.setStatus(msg.status)
 		m.byHash = make(map[string][]*Ref)
 		for i := range m.refs {
@@ -424,15 +440,6 @@ func (m *model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 	case statusMsg:
 		m.setStatus(msg.status)
-	case tea.FocusMsg: // back from another window: the files may have changed
-		if m.root == "" {
-			return m, nil
-		}
-		root := m.root
-		return m, func() tea.Msg {
-			st, _ := loadStatus(root)
-			return statusMsg{st}
-		}
 	case logMsg:
 		return m, m.gotLog(msg)
 	case selectMsg:
@@ -466,6 +473,9 @@ func (m *model) maybeEndSplash() {
 
 func (m *model) gotLog(msg logMsg) tea.Cmd {
 	l := &m.log
+	if msg.replace > 0 {
+		return m.gotReplacement(msg)
+	}
 	if msg.gen != l.gen || msg.skip != len(l.commits) {
 		return nil
 	}
@@ -688,7 +698,7 @@ func (m *model) handleKey(k string) tea.Cmd {
 		m.focus = (m.focus + numFocus - 1) % numFocus
 		return nil
 	case "r":
-		return m.reload()
+		return m.reload(false)
 	case "<":
 		m.resizeFocused(-resizeStep)
 		return nil

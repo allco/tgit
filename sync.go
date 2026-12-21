@@ -1,9 +1,12 @@
 package main
 
 import (
+	"time"
+
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	tea "github.com/charmbracelet/bubbletea"
 	"os"
 	"path/filepath"
 	"strings"
@@ -51,4 +54,134 @@ func takeSnapshot(root string) (snapshot, error) {
 		refs: sum(string(refs), string(head), string(hash)),
 		tree: sum(string(st), files.String()),
 	}, nil
+}
+
+// syncEvery is how often the repository is checked for changes made outside tgit.
+const syncEvery = 3 * time.Second
+
+type syncTickMsg struct{}
+
+// syncMsg is the result of a check.
+type syncMsg struct {
+	snap snapshot
+	err  error
+}
+
+type syncState struct {
+	snap    snapshot // as of the last reload or change seen
+	busy    bool     // a check is running
+	blurred bool     // the terminal lost the focus
+	off     bool     // no timer (tests)
+	checks  int      // checks that found a change in the refs: full reloads
+	updates int      // checks that found a change in the work tree only
+}
+
+func (m *model) syncTick() tea.Cmd {
+	if m.sync.off {
+		return nil
+	}
+	return tea.Tick(syncEvery, func(time.Time) tea.Msg { return syncTickMsg{} })
+}
+
+// syncCheck starts a check in the background, unless one is running, the filters are being
+// edited, or there is nothing loaded yet.
+func (m *model) syncCheck() tea.Cmd {
+	if m.sync.busy || m.root == "" || !m.refsLoaded || m.fatal != nil || m.editing() != nil {
+		return nil
+	}
+	m.sync.busy = true
+	root := m.root
+	return func() tea.Msg {
+		snap, err := takeSnapshot(root)
+		return syncMsg{snap, err}
+	}
+}
+
+func (m *model) syncUpdate(msg tea.Msg) (tea.Cmd, bool) {
+	switch msg := msg.(type) {
+	case syncTickMsg:
+		if m.sync.blurred {
+			return m.syncTick(), true
+		}
+		return tea.Batch(m.syncTick(), m.syncCheck()), true
+	case tea.BlurMsg:
+		m.sync.blurred = true
+		return nil, true
+	case tea.FocusMsg: // back from another window: the files may have changed
+		m.sync.blurred = false
+		return m.syncCheck(), true
+	case syncMsg:
+		m.sync.busy = false
+		if msg.err != nil || msg.snap.empty() || m.editing() != nil {
+			return nil, true // the next tick tries again
+		}
+		old := m.sync.snap
+		if msg.snap == old {
+			return nil, true
+		}
+		m.sync.snap = msg.snap
+		if msg.snap.refs != old.refs {
+			m.sync.checks++
+			return m.reload(true), true
+		}
+		m.sync.updates++
+		root := m.root
+		return func() tea.Msg {
+			st, _ := loadStatus(root)
+			return statusMsg{st}
+		}, true
+	}
+	return nil, false
+}
+
+// replaceLog loads the log again from the start, as many commits as are shown now, and swaps it
+// in when it arrives (gotReplacement), so the log never goes empty or jumps meanwhile.
+func (m *model) replaceLog() tea.Cmd {
+	l := &m.log
+	if l.rev == "" {
+		return nil
+	}
+	l.gen++
+	l.loading, l.replacing = false, true
+	root, rev, gen := m.root, l.rev, l.gen
+	count := clamp(len(l.commits), pageSize, replaceMax)
+	return func() tea.Msg {
+		commits, err := loadLog(root, rev, 0, count)
+		return logMsg{gen: gen, commits: commits, err: err, replace: count}
+	}
+}
+
+const replaceMax = 3000
+
+func (m *model) gotReplacement(msg logMsg) tea.Cmd {
+	l := &m.log
+	if msg.gen != l.gen {
+		return nil
+	}
+	l.replacing = false
+	if msg.err != nil {
+		return nil
+	}
+	keep, rel := "", l.cursor-l.offset
+	if c := l.current(); c != nil {
+		keep = c.Hash
+	}
+	l.commits, l.rows, l.view, l.g = nil, nil, nil, graph{}
+	for _, c := range msg.commits {
+		row, _ := l.g.add(c)
+		l.commits = append(l.commits, c)
+		l.rows = append(l.rows, row)
+	}
+	l.appendView(0)
+	l.done = len(msg.commits) < msg.replace
+	if keep != "" {
+		for i := 0; i < l.n(); i++ {
+			if ci := l.at(i); ci >= 0 && l.commits[ci].Hash == keep {
+				l.cursor, l.offset = i, max(i-rel, 0)
+				break
+			}
+		}
+	}
+	l.cursor = clamp(l.cursor, 0, l.n()-1)
+	return m.needMore()
 }
