@@ -154,24 +154,25 @@ func TestDiffColors(t *testing.T) {
 	lipgloss.SetColorProfile(termenv.ANSI256)
 	defer lipgloss.SetColorProfile(termenv.Ascii)
 	res := &diffResult{Lines: []string{"diff --git a/x b/x", "--- a/x", "+++ b/x", "@@ -1,2 +1,2 @@", " same", "-old", "+new", `\ No newline at end of file`}}
-	rows := buildRows(res, 30, false).rows
+	v := buildRows(res, 30, false)
+	rows := v.rows
 	want := []rowKind{rowHeader, rowHeader, rowHeader, rowHunk, rowCtx, rowDel, rowAdd, rowNote}
 	for i, r := range rows {
 		if r.kind != want[i] {
 			t.Errorf("row %d %q is kind %d, want %d", i, r.text, r.kind, want[i])
 		}
 	}
-	add, del := styleRow(rows[6], 30), styleRow(rows[5], 30)
+	add, del := styleRow(rows[6], 30, v.gw), styleRow(rows[5], 30, v.gw)
 	if !strings.Contains(add, "38;5;120") || !strings.Contains(add, "48;5;22") || !strings.Contains(del, "38;5;217") || !strings.Contains(del, "48;5;52") {
 		t.Errorf("add %q del %q", add, del)
 	}
 	if lipgloss.Width(add) != 30 || lipgloss.Width(del) != 30 { // the tint runs to the right edge
 		t.Errorf("widths %d %d", lipgloss.Width(add), lipgloss.Width(del))
 	}
-	if h := styleRow(rows[3], 30); !strings.Contains(h, "38;5;44") {
+	if h := styleRow(rows[3], 30, v.gw); !strings.Contains(h, "38;5;44") {
 		t.Errorf("hunk %q", h)
 	}
-	if h := styleRow(rows[0], 30); !strings.Contains(h, "38;5;241") {
+	if h := styleRow(rows[0], 30, v.gw); !strings.Contains(h, "38;5;241") {
 		t.Errorf("header %q", h)
 	}
 	// "+++ b/x" is a header, not an addition: the lines before the first hunk are headers.
@@ -182,8 +183,9 @@ func TestDiffColors(t *testing.T) {
 	long := &diffResult{Lines: []string{"@@ -1 +1 @@", "+" + strings.Repeat("wide 漢字 text ", 12), "-" + strings.Repeat("x", 100)}}
 	for _, wrap := range []bool{false, true} {
 		for _, w := range []int{7, 20, 33} {
-			for _, r := range buildRows(long, w, wrap).rows {
-				s := styleRow(r, w)
+			bv := buildRows(long, w, wrap)
+			for _, r := range bv.rows {
+				s := styleRow(r, w, bv.gw)
 				if lipgloss.Width(s) > w {
 					t.Errorf("wrap %v w %d: row of %d cells: %q", wrap, w, lipgloss.Width(s), s)
 				}
@@ -309,5 +311,70 @@ func TestDiffKeys(t *testing.T) {
 	m.key("n")
 	if m.files.currentFile().file.Path != "b.txt" {
 		t.Error("n in the tree")
+	}
+}
+
+func TestHunkStart(t *testing.T) {
+	for _, c := range []struct {
+		in       string
+		old, new int
+		ok       bool
+	}{
+		{"@@ -1,3 +1,4 @@", 1, 1, true},
+		{"@@ -12 +30,2 @@ func x()", 12, 30, true},
+		{"@@ -0,0 +1,5 @@", 0, 1, true},
+		{"@@ -5,2 +0,0 @@", 5, 0, true},
+		{"@@@ -1 -1 +1 @@@", 0, 0, false},
+		{"diff --git", 0, 0, false},
+	} {
+		o, n, ok := hunkStart(c.in)
+		if o != c.old || n != c.new || ok != c.ok {
+			t.Errorf("%q: %d %d %v", c.in, o, n, ok)
+		}
+	}
+}
+
+func TestLineNumbers(t *testing.T) {
+	lines := []string{
+		"diff --git a/old.txt b/new.txt", "similarity index 90%", "rename from old.txt", "rename to new.txt",
+		"--- a/old.txt", "+++ b/new.txt",
+		"@@ -1,3 +1,3 @@", " a", "-b", "+B", " c",
+		"@@ -10,2 +10,3 @@ ctx", " x", "+y1", "+y2", " z",
+		"@@ -20,2 +21,1 @@", "-gone1", "-gone2", `\ No newline at end of file`, "+last", `\ No newline at end of file`,
+	}
+	o, n := lineNumbers(lines)
+	wantO := []int{0, 0, 0, 0, 0, 0, 0, 1, 2, 0, 3, 0, 10, 0, 0, 11, 0, 20, 21, 0, 0, 0}
+	wantN := []int{0, 0, 0, 0, 0, 0, 0, 1, 0, 2, 3, 0, 10, 11, 12, 13, 0, 0, 0, 0, 21, 0}
+	for i := range lines {
+		if o[i] != wantO[i] || n[i] != wantN[i] {
+			t.Errorf("line %d %q: old %d new %d, want %d %d", i, lines[i], o[i], n[i], wantO[i], wantN[i])
+		}
+	}
+}
+
+func TestGutterAlignedAndWrapped(t *testing.T) {
+	res := &diffResult{Lines: []string{"diff --git a/x b/x", "--- a/x", "+++ b/x", "@@ -998,2 +998,2 @@", " same", "-old", "+" + strings.Repeat("w", 60)}}
+	v := buildRows(res, 30, true)
+	if v.gw != 3 {
+		t.Fatalf("gw %d", v.gw)
+	}
+	var plain []string
+	for _, r := range v.rows {
+		s := ansi.Strip(styleRow(r, 30, v.gw))
+		plain = append(plain, s)
+		if lipgloss.Width(s) > 30 {
+			t.Errorf("too wide: %q", s)
+		}
+	}
+	if !strings.HasPrefix(plain[4], " 998 998  same") || !strings.HasPrefix(plain[5], " 999     -old") || !strings.HasPrefix(plain[6], "     999 +www") {
+		t.Errorf("gutter:\n%s", strings.Join(plain, "\n"))
+	}
+	if !v.rows[7].cont || !strings.HasPrefix(plain[7], strings.Repeat(" ", v.gutterW())+"w") {
+		t.Errorf("continuation row %q", plain[7])
+	}
+	// no numbers: only the margin
+	b := buildRows(&diffResult{Lines: []string{"diff --git a/x b/x", binaryNote}}, 30, false)
+	if b.gw != 0 || b.gutterW() != 1 {
+		t.Errorf("binary gutter %d", b.gw)
 	}
 }

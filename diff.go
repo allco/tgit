@@ -7,6 +7,7 @@ package main
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -54,6 +55,8 @@ type diffRow struct {
 	kind rowKind
 	cont bool // the continuation of a wrapped line
 	line int  // the line of the diff it belongs to
+	old  int  // the line number in the old file; 0 for none (and for continuation rows)
+	new  int  // the line number in the new file; 0 for none
 }
 
 // diffRows is the diff cut into rows for one width.
@@ -63,6 +66,78 @@ type diffRows struct {
 	wrap  bool
 	rows  []diffRow
 	hunks []int // the rows where hunks start
+	runs  []int // the rows where a run of added or removed lines starts
+	gw    int   // the width of one line number column; 0 when the diff has no numbers
+}
+
+// gutterW is the cells the margin and the line numbers take before the text.
+func (v *diffRows) gutterW() int {
+	if v.gw == 0 {
+		return 1
+	}
+	return 2*v.gw + 3
+}
+
+// hunkStart reads the first line numbers of "@@ -a,b +c,d @@".
+func hunkStart(line string) (old, new int, ok bool) {
+	rest, found := strings.CutPrefix(line, "@@ -")
+	if !found {
+		return 0, 0, false
+	}
+	num := func() (int, bool) {
+		i := 0
+		for i < len(rest) && rest[i] >= '0' && rest[i] <= '9' {
+			i++
+		}
+		if i == 0 {
+			return 0, false
+		}
+		n, _ := strconv.Atoi(rest[:i])
+		rest = rest[i:]
+		return n, true
+	}
+	if old, ok = num(); !ok {
+		return 0, 0, false
+	}
+	if strings.HasPrefix(rest, ",") {
+		rest = rest[1:]
+		if _, ok = num(); !ok {
+			return 0, 0, false
+		}
+	}
+	if rest, found = strings.CutPrefix(rest, " +"); !found {
+		return 0, 0, false
+	}
+	new, ok = num()
+	return old, new, ok
+}
+
+// lineNumbers gives the old and new line number of every line of a diff (0 for none), from the
+// hunk headers.
+func lineNumbers(lines []string) (olds, news []int) {
+	olds, news = make([]int, len(lines)), make([]int, len(lines))
+	inHunk := false
+	o, n := 0, 0
+	for i, l := range lines {
+		var kind rowKind
+		kind, inHunk = classify(l, inHunk)
+		switch kind {
+		case rowHunk:
+			if a, b, ok := hunkStart(l); ok {
+				o, n = a, b
+			}
+		case rowCtx:
+			olds[i], news[i] = o, n
+			o, n = o+1, n+1
+		case rowDel:
+			olds[i] = o
+			o++
+		case rowAdd:
+			news[i] = n
+			n++
+		}
+	}
+	return olds, news
 }
 
 // classify says what a line of a diff is. A line before the first hunk is a header; in a hunk
@@ -88,19 +163,41 @@ func classify(line string, inHunk bool) (rowKind, bool) {
 // buildRows cuts the lines of res for a side w cells wide (one cell is the margin).
 func buildRows(res *diffResult, w int, wrap bool) *diffRows {
 	v := &diffRows{res: res, w: w, wrap: wrap}
-	tw := max(w-1, 1)
+	olds, news := lineNumbers(res.Lines)
+	top := 0
+	for i := range olds {
+		top = max(top, olds[i], news[i])
+	}
+	if top > 0 {
+		v.gw = len(strconv.Itoa(top))
+	}
+	tw := max(w-v.gutterW()-1, 1)
 	inHunk := false
 	n := 0 // the line being cut
+	prevChange := false
 	add := func(text string, kind rowKind) {
 		if kind == rowHunk {
 			v.hunks = append(v.hunks, len(v.rows))
 		}
+		change := kind == rowAdd || kind == rowDel
+		if change && !prevChange {
+			v.runs = append(v.runs, len(v.rows))
+		}
+		prevChange = change
+		o, nw := 0, 0
+		if n < len(olds) {
+			o, nw = olds[n], news[n]
+		}
 		if !wrap || ansi.StringWidth(text) <= tw {
-			v.rows = append(v.rows, diffRow{text: text, kind: kind, line: n})
+			v.rows = append(v.rows, diffRow{text: text, kind: kind, line: n, old: o, new: nw})
 			return
 		}
 		for i, part := range strings.Split(ansi.Hardwrap(text, tw, true), "\n") {
-			v.rows = append(v.rows, diffRow{text: part, kind: kind, cont: i > 0, line: n})
+			r := diffRow{text: part, kind: kind, cont: i > 0, line: n}
+			if i == 0 {
+				r.old, r.new = o, nw
+			}
+			v.rows = append(v.rows, r)
 		}
 	}
 	for _, l := range res.Lines {
@@ -214,12 +311,13 @@ func (m *model) diffLines(w, h int) []string {
 		d.rows, d.offset = 0, 0
 		return []string{msg}
 	}
-	rows := m.diffView(w).rows
+	v := m.diffView(w)
+	rows := v.rows
 	d.rows = len(rows)
 	d.offset = clamp(d.offset, 0, max(len(rows)-h, 0))
 	var lines []string
 	for _, r := range rows[d.offset:min(d.offset+h, len(rows))] {
-		lines = append(lines, styleRow(r, w))
+		lines = append(lines, styleRow(r, w, v.gw))
 	}
 	return lines
 }
@@ -244,24 +342,44 @@ func (m *model) diffView(w int) *diffRows {
 	return d.view
 }
 
-// styleRow draws a row: a margin and the text, cut to the width. Added and removed lines are
-// green and red, filled to the right edge with a faint tint of the color. The style is put on
-// after the text is cut, so an escape sequence is never cut in two.
-func styleRow(r diffRow, w int) string {
-	text := ansi.Truncate(" "+r.text, max(w, 0), "…")
+// gutter is the margin and the line numbers of a row, dim; blank for rows that have none.
+func gutter(r diffRow, gw int) string {
+	if gw == 0 {
+		return " "
+	}
+	num := func(n int) string {
+		if n == 0 {
+			return strings.Repeat(" ", gw)
+		}
+		return fmt.Sprintf("%*d", gw, n)
+	}
+	return dimStyle.Render(" " + num(r.old) + " " + num(r.new) + " ")
+}
+
+// styleRow draws a row: the gutter and the text, cut to the width. Added and removed lines are
+// green and red, filled to the right edge with a faint tint of the color; the gutter is not
+// tinted. The style is put on after the text is cut, so an escape sequence is never cut in two.
+func styleRow(r diffRow, w, gw int) string {
+	g := gutter(r, gw)
+	gwid := 1
+	if gw > 0 {
+		gwid = 2*gw + 3
+	}
+	text := ansi.Truncate(r.text, max(w-gwid, 0), "…")
+	pad := strings.Repeat(" ", max(w-gwid-lipgloss.Width(text), 0))
 	switch r.kind {
 	case rowAdd:
-		return addRowStyle.Render(text + strings.Repeat(" ", max(w-lipgloss.Width(text), 0)))
+		return g + addRowStyle.Render(text+pad)
 	case rowDel:
-		return delRowStyle.Render(text + strings.Repeat(" ", max(w-lipgloss.Width(text), 0)))
+		return g + delRowStyle.Render(text+pad)
 	case rowHunk:
-		return hunkRowStyle.Render(text)
+		return g + hunkRowStyle.Render(text)
 	case rowHeader:
-		return headerRowStyle.Render(text)
+		return g + headerRowStyle.Render(text)
 	case rowNote:
-		return noteRowStyle.Render(text)
+		return g + noteRowStyle.Render(text)
 	}
-	return text
+	return g + text
 }
 
 func (m *model) diffKey(k string) tea.Cmd {
