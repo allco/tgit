@@ -47,9 +47,10 @@ const (
 	focusBranches focusPane = iota
 	focusLog
 	focusFiles
+	focusDiff
 )
 
-const numFocus = 3 // the sides tab goes through
+const numFocus = 4 // the sides tab goes through
 
 // ---- messages ----
 
@@ -136,8 +137,11 @@ type model struct {
 	selGen int
 	det    detState
 	files  *fileTree
-	filesD *Details            // the details the files tree was built from
-	cache  map[string]*Details // details already loaded, by hash; cleared on reload
+	filesD *Details // the details the files tree was built from
+	diff   diffState
+	dcache map[string]*diffResult // diffs already loaded, by request; cleared on reload
+	zoom   bool                   // the diff fills the screen
+	cache  map[string]*Details    // details already loaded, by hash; cleared on reload
 	focus  focusPane
 	bwSet  int // branches width chosen by the user, 0 = automatic
 	dwSet  int // width of the commit side (when on the right) chosen by the user, 0 = automatic
@@ -168,6 +172,7 @@ func newModel(dir string) *model {
 		upd:       newUpdater("tgit", version, true),
 		focus:     focusBranches,
 		cache:     map[string]*Details{},
+		dcache:    map[string]*diffResult{},
 	}
 }
 
@@ -231,6 +236,8 @@ func (m *model) reload() tea.Cmd {
 	m.err = ""
 	m.cache = map[string]*Details{}
 	m.det = detState{gen: m.det.gen + 1}
+	m.dcache = map[string]*diffResult{}
+	m.diff = diffState{gen: m.diff.gen + 1, wrap: m.diff.wrap}
 	cmd := m.showRev(m.log.rev)
 	m.log.keepHash = keep
 	return tea.Batch(m.refsCmd(), cmd)
@@ -248,7 +255,7 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	}
 	cmds := tea.Batch(cmd, m.syncDetails())
 	m.syncFiles()
-	return m, cmds
+	return m, tea.Batch(cmds, m.syncDiff())
 }
 
 // syncFiles rebuilds the files tree when the details it shows changed.
@@ -289,6 +296,9 @@ func (m *model) syncDetails() tea.Cmd {
 
 func (m *model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if ok, cmd := m.upd.Update(msg); ok {
+		return m, cmd
+	}
+	if cmd, ok := m.diffUpdate(msg); ok {
 		return m, cmd
 	}
 	switch msg := msg.(type) {
@@ -508,6 +518,14 @@ func (m *model) treeMoved() tea.Cmd {
 // ---- keys ----
 
 func (m *model) key(k string) tea.Cmd {
+	cmd := m.handleKey(k)
+	if m.focus != focusDiff {
+		m.zoom = false
+	}
+	return cmd
+}
+
+func (m *model) handleKey(k string) tea.Cmd {
 	if m.fatal != nil {
 		return tea.Quit
 	}
@@ -578,6 +596,12 @@ func (m *model) key(k string) tea.Cmd {
 	case "=":
 		m.bwSet, m.dwSet, m.lhSet, m.ihSet = 0, 0, 0, 0
 		return nil
+	case "z":
+		m.zoom = !m.zoom
+		if m.zoom {
+			m.focus = focusDiff
+		}
+		return nil
 	case "+", "-":
 		if m.focus == focusFiles {
 			d := resizeStep
@@ -593,6 +617,8 @@ func (m *model) key(k string) tea.Cmd {
 		return m.treeKey(k)
 	case focusFiles:
 		return m.filesKey(k)
+	case focusDiff:
+		return m.diffKey(k)
 	}
 	return m.logKey(k)
 }
@@ -617,10 +643,14 @@ func (m *model) filesKey(k string) tea.Cmd {
 		if !t.left() {
 			m.focus = focusLog
 		}
-	case "right", "l":
-		t.right()
-	case "enter", " ":
-		t.toggle()
+	case "right", "l", "enter", " ":
+		if t.currentFile() != nil {
+			m.focus = focusDiff
+		} else if k == "right" || k == "l" {
+			t.right()
+		} else {
+			t.toggle()
+		}
 	case "esc":
 		m.focus = focusLog
 	}
@@ -733,6 +763,8 @@ func (m *model) mouse(msg tea.MouseMsg) tea.Cmd {
 			return m.needMore()
 		case pane == focusFiles:
 			m.files.move(d)
+		case pane == focusDiff:
+			m.diff.offset = clamp(m.diff.offset+d, 0, max(m.diff.rows-p.h, 0))
 		}
 	case msg.Action == tea.MouseActionPress && msg.Button == tea.MouseButtonLeft:
 		if pane != m.focus {
@@ -769,6 +801,9 @@ func (m *model) mouse(msg tea.MouseMsg) tea.Cmd {
 		case focusFiles:
 			if i := m.files.offset + row; i < len(m.files.rows) {
 				if i == m.files.cursor {
+					if m.files.currentFile() != nil {
+						m.focus = focusDiff
+					}
 					m.files.toggle()
 					return nil
 				}
@@ -790,6 +825,7 @@ const (
 	paneLog
 	paneInfo
 	paneFiles
+	paneDiff
 )
 
 // pane is a rectangle inside the frame: x, y are its first cell, w, h its size, without borders.
@@ -814,11 +850,13 @@ type layout struct {
 	h          int  // rows inside the frame
 	lw, rw, dw int  // inner widths: tree, log, commit side
 	side       bool // the commit side is on the right, else under the log
-	logH, detH int  // rows of the log and of the commit side
-	infoH      int  // rows of the info, 0 when the commit side is too short to split
-	filesH     int  // rows of the files
-	infoY      int  // the first row of the commit side
-	commitX    int  // its first column
+	logH, detH int  // rows of the log and of what is under it (the diff, or the commit side)
+	diffW      int  // the size of the diff pane; 0 when it isn't shown
+	diffH      int
+	infoH      int // rows of the info, 0 when the commit side is too short to split
+	filesH     int // rows of the files
+	infoY      int // the first row of the commit side
+	commitX    int // its first column
 	panes      []pane
 }
 
@@ -826,12 +864,12 @@ const sideDetailsWidth = 130 // from this width on, the commit side is a column
 
 func (m *model) layout() layout {
 	ly := layout{h: max(m.height-3, 1)}
+	ly.side = m.width >= sideDetailsWidth && ly.h >= minTopH+1+minDiffH
 	bw := m.branchWidth()
-	side := m.width >= sideDetailsWidth
 	if m.bwSet > 0 && m.width >= minWidth {
 		// the chosen width, kept so that the log (and the commit side) stay usable
 		var room int
-		if side {
+		if ly.side {
 			room = m.width - minLogW - minDetailsW - 3
 		} else {
 			room = m.width - minLogUnder - 2
@@ -844,9 +882,14 @@ func (m *model) layout() layout {
 			ly.panes = append(ly.panes, pane{id, x, y, w, h, f})
 		}
 	}
-	add(paneBranches, focusBranches, 1, 1, ly.lw, ly.h)
-	if side {
-		ly.side = true
+	if ly.side {
+		// Branches, log and commit side in a row of about 40% of the height, the diff under it.
+		ly.logH = max(ly.h*2/5, minTopH)
+		if m.lhSet > 0 {
+			ly.logH = m.lhSet
+		}
+		ly.logH = clamp(ly.logH, minTopH, ly.h-1-minDiffH)
+		ly.detH = ly.h - 1 - ly.logH
 		ly.dw = clamp((m.width-bw)*2/5, 36, 70)
 		if m.bwSet > 0 || m.dwSet > 0 {
 			if m.dwSet > 0 {
@@ -855,20 +898,35 @@ func (m *model) layout() layout {
 			ly.dw = clamp(ly.dw, minDetailsW, max(m.width-bw-minLogW-3, minDetailsW))
 		}
 		ly.rw = m.width - bw - ly.dw - 3
-		ly.logH, ly.detH = ly.h, ly.h
+		add(paneBranches, focusBranches, 1, 1, ly.lw, ly.logH)
 		add(paneLog, focusLog, bw+1, 1, ly.rw, ly.logH)
-		ly.commit(add, bw+ly.rw+2, 1, ly.dw, ly.detH, m.ihSet)
-		return ly
+		ly.commit(add, bw+ly.rw+2, 1, ly.dw, ly.logH, m.ihSet)
+		ly.diffW, ly.diffH = m.width-2, ly.detH
+		add(paneDiff, focusDiff, 1, ly.logH+2, ly.diffW, ly.diffH)
+	} else {
+		// Branches on the left; the log over the commit side, or over the diff when that is
+		// the side in use (a tab).
+		ly.rw = m.width - bw - 2
+		ly.dw = ly.rw
+		ly.logH = max(ly.h*11/20, 1)
+		if m.lhSet > 0 && ly.h >= minLogH+minDetH+1 {
+			ly.logH = clamp(m.lhSet, minLogH, ly.h-1-minDetH)
+		}
+		ly.detH = max(ly.h-ly.logH-1, 0)
+		add(paneBranches, focusBranches, 1, 1, ly.lw, ly.h)
+		add(paneLog, focusLog, bw+1, 1, ly.rw, ly.logH)
+		if m.focus == focusDiff {
+			ly.diffW, ly.diffH = ly.rw, ly.detH
+			ly.infoY, ly.commitX, ly.filesH = ly.logH+2, bw+1, ly.detH
+			add(paneDiff, focusDiff, bw+1, ly.logH+2, ly.diffW, ly.diffH)
+		} else {
+			ly.commit(add, bw+1, ly.logH+2, ly.rw, ly.detH, m.ihSet)
+		}
 	}
-	ly.rw = m.width - bw - 2
-	ly.dw = ly.rw
-	ly.logH = max(ly.h*11/20, 1)
-	if m.lhSet > 0 && ly.h >= minLogH+minDetH+1 {
-		ly.logH = clamp(m.lhSet, minLogH, ly.h-1-minDetH)
+	if m.zoom && m.focus == focusDiff {
+		ly.diffW, ly.diffH = m.width-2, ly.h
+		ly.panes = []pane{{paneDiff, 1, 1, ly.diffW, ly.diffH, focusDiff}}
 	}
-	ly.detH = max(ly.h-ly.logH-1, 0)
-	add(paneLog, focusLog, bw+1, 1, ly.rw, ly.logH)
-	ly.commit(add, bw+1, ly.logH+2, ly.rw, ly.detH, m.ihSet)
 	return ly
 }
 
@@ -909,6 +967,8 @@ const (
 	minLogUnder = 30 // the same, when the commit side is under it
 	minLogH     = 5  // rows of the log, when the commit side is under it
 	minDetH     = 6  // rows of the commit side, when it is under the log
+	minTopH     = 7  // rows of the row of branches, log and commit side, when the diff is under it
+	minDiffH    = 5  // rows of the diff, when it is under them
 	minInfoH    = 2  // rows of the info, and of the files, when the commit side is split
 	minFilesH   = 2
 )
@@ -922,6 +982,8 @@ func (m *model) resizeFocused(d int) {
 	switch {
 	case m.focus == focusLog && !ly.side:
 		m.lhSet = ly.logH + d
+	case m.focus == focusDiff:
+		m.lhSet = ly.logH - d
 	case m.focus == focusFiles && !ly.side:
 		m.lhSet = ly.logH - d
 	case m.focus == focusBranches:
@@ -948,10 +1010,14 @@ func (m *model) dragBorder(msg tea.MouseMsg, ly layout) bool {
 			return false
 		}
 		inCommit := msg.X >= ly.commitX && msg.X < ly.commitX+ly.dw
+		top := msg.Y <= ly.logH || !ly.side // the rows of the vertical borders
 		switch {
-		case msg.X == ly.lw+1:
+		case ly.diffW > 0 && len(ly.panes) == 1: // zoomed: nothing to drag
+		case ly.side && msg.X > 0 && msg.X < m.width-1 && msg.Y-1 == ly.logH:
+			m.drag = 3
+		case msg.X == ly.lw+1 && top:
 			m.drag = 1
-		case ly.side && msg.X == ly.lw+2+ly.rw:
+		case ly.side && msg.X == ly.lw+2+ly.rw && top:
 			m.drag = 2
 		case !ly.side && msg.X > ly.lw+1 && msg.X < m.width-1 && msg.Y-1 == ly.logH:
 			m.drag = 3
@@ -1036,7 +1102,9 @@ func (m *model) frame(ly layout) string {
 		case paneInfo:
 			lines[p.id], titles[p.id] = m.infoLines(p.w, p.h), m.infoTitle()
 		case paneFiles:
-			lines[p.id], titles[p.id] = m.filesLines(p.w, p.h), m.filesTitle()
+			lines[p.id], titles[p.id] = m.filesLines(p.w, p.h), m.filesTitle(ly)
+		case paneDiff:
+			lines[p.id], titles[p.id] = m.diffLines(p.w, p.h), m.diffTitle(ly)
 		}
 	}
 
@@ -1145,7 +1213,7 @@ func (m *model) infoTitle() string {
 	}
 }
 
-func (m *model) filesTitle() string {
+func (m *model) filesTitle(ly layout) string {
 	d := m.det.d
 	if d == nil {
 		return "Files"
@@ -1153,6 +1221,9 @@ func (m *model) filesTitle() string {
 	t := fmt.Sprintf("Files (%d)", d.fileCount())
 	if len(d.Parents) > 1 {
 		t += " vs first parent"
+	}
+	if !ly.side {
+		t += " · enter: diff" // the diff is the other tab
 	}
 	return t
 }

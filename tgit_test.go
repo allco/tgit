@@ -402,7 +402,7 @@ func loadSelected(t *testing.T, m *model) {
 
 func TestDetails(t *testing.T) {
 	m := readyModel(t, filesRepo(t))
-	m.Update(tea.WindowSizeMsg{Width: 150, Height: 30})
+	m.Update(tea.WindowSizeMsg{Width: 150, Height: 45})
 	loadSelected(t, m)
 	d := m.det.d
 	want := map[string]string{"M": "change.txt", "A": "docs/added.md", "D": "gone.txt", "R": "src/new.go"}
@@ -467,14 +467,21 @@ func TestDetailsUnderLog(t *testing.T) {
 	// Clicking the files focuses them, and a click on a row moves the cursor there.
 	m.focus = focusLog
 	files := ly.panes[3]
-	m.Update(tea.MouseMsg{X: files.x + 2, Y: files.y + 1, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress})
-	if m.focus != focusFiles || m.files.cursor != 1 {
+	click := func(row int) {
+		m.Update(tea.MouseMsg{X: files.x + 2, Y: files.y + row, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress})
+	}
+	click(2)
+	if m.focus != focusFiles || m.files.cursor != 2 { // docs/, added.md, src/ ...
 		t.Errorf("focus %d, cursor %d after a click on the files", m.focus, m.files.cursor)
 	}
 	// Keys move in the tree.
 	m.key("down")
-	if m.files.cursor != 2 {
+	if m.files.cursor != 3 {
 		t.Errorf("cursor %d after down", m.files.cursor)
+	}
+	click(3) // a second click on a file opens its diff, which is the other tab here
+	if m.focus != focusDiff {
+		t.Errorf("focus %d after clicking the selected file", m.focus)
 	}
 }
 

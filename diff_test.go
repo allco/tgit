@@ -1,0 +1,149 @@
+package main
+
+import (
+	"strings"
+	"testing"
+
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/x/ansi"
+)
+
+// loadDiffNow loads the diff of the selected file, without the debounce.
+func loadDiffNow(t *testing.T, m *model) {
+	t.Helper()
+	m.Update(nil) // syncs the details, the files and the diff
+	_, cmd := m.Update(diffWantMsg{m.diff.gen})
+	drive(m, cmd)
+	if m.diff.res == nil {
+		t.Fatalf("no diff; want %q err %v", m.diff.want, m.diff.err)
+	}
+}
+
+func diffModel(t *testing.T, w, h int) *model {
+	m := readyModel(t, filesRepo(t))
+	m.Update(tea.WindowSizeMsg{Width: w, Height: h})
+	loadSelected(t, m)
+	loadDiffNow(t, m)
+	return m
+}
+
+func TestDiffPaneWide(t *testing.T) {
+	m := diffModel(t, 160, 45)
+	ly := m.layout()
+	if !ly.side || ly.diffW != 158 || ly.logH+1+ly.diffH != ly.h {
+		t.Fatalf("layout %+v", ly)
+	}
+	v := ansi.Strip(m.View())
+	for _, s := range []string{"Diff: docs/added.md", "+++ b/docs/added.md", "+# hi", "Files (4)", "Commit "} {
+		if !strings.Contains(v, s) {
+			t.Errorf("no %q in:\n%s", s, v)
+		}
+	}
+	// The files tree drives the diff: the cursor moving to another file loads that one.
+	m.focus = focusFiles
+	for m.files.currentFile() == nil || m.files.currentFile().file.Path != "change.txt" {
+		m.key("down")
+	}
+	loadDiffNow(t, m)
+	if v := ansi.Strip(m.View()); !strings.Contains(v, "Diff: change.txt") || !strings.Contains(v, "+two") || strings.Contains(v, "+# hi") {
+		t.Errorf("diff of change.txt:\n%s", v)
+	}
+	// Back to the first file: served from the cache, with no load.
+	for m.files.currentFile() == nil || m.files.currentFile().file.Path != "docs/added.md" {
+		m.key("up")
+	}
+	if cmd := m.syncDiff(); cmd != nil || m.diff.res == nil || m.diff.loading {
+		t.Errorf("not served from the cache: %+v", m.diff)
+	}
+}
+
+func TestTabOrderAndZoom(t *testing.T) {
+	m := diffModel(t, 160, 45)
+	var order []focusPane
+	for i := 0; i < 5; i++ {
+		order = append(order, m.focus)
+		m.key("tab")
+	}
+	if want := []focusPane{focusBranches, focusLog, focusFiles, focusDiff, focusBranches}; len(order) != 5 || order[1] != want[1] || order[2] != want[2] || order[3] != want[3] || order[4] != want[4] {
+		t.Fatalf("tab order %v", order)
+	}
+	m.focus = focusBranches
+	m.key("shift+tab")
+	if m.focus != focusDiff {
+		t.Fatalf("shift+tab from the branches: %d", m.focus)
+	}
+	// z maximises the diff, from any side; leaving the diff (or z again) brings the rest back.
+	m.focus = focusLog
+	m.key("z")
+	ly := m.layout()
+	if !m.zoom || m.focus != focusDiff || len(ly.panes) != 1 || ly.diffH != ly.h || ly.diffW != 158 {
+		t.Fatalf("zoom: %+v", ly)
+	}
+	if v := ansi.Strip(m.View()); strings.Contains(v, "Branches") || !strings.Contains(v, "Diff: docs/added.md") {
+		t.Errorf("zoomed view:\n%s", v)
+	}
+	m.key("z")
+	if m.zoom || len(m.layout().panes) < 4 {
+		t.Error("z didn't bring the sides back")
+	}
+	m.key("z")
+	m.key("tab")
+	if m.zoom {
+		t.Error("tab left the diff and kept the zoom")
+	}
+}
+
+func TestNarrowTabs(t *testing.T) {
+	m := diffModel(t, 100, 40)
+	m.focus = focusFiles
+	ly := m.layout()
+	if ly.side || ly.infoH == 0 || ly.diffW != 0 {
+		t.Fatalf("commit tab: %+v", ly)
+	}
+	if v := ansi.Strip(m.View()); !strings.Contains(v, "Files (4)") || strings.Contains(v, "Diff:") {
+		t.Errorf("commit tab:\n%s", v)
+	}
+	m.key("enter") // on a file: the diff tab
+	ly = m.layout()
+	if m.focus != focusDiff || ly.diffW == 0 || ly.infoH != 0 || ly.logH+1+ly.diffH != ly.h {
+		t.Fatalf("diff tab: focus %d %+v", m.focus, ly)
+	}
+	if v := ansi.Strip(m.View()); !strings.Contains(v, "Diff: docs/added.md") || strings.Contains(v, "Files (4)") || !strings.Contains(v, "+# hi") {
+		t.Errorf("diff tab:\n%s", v)
+	}
+	m.key("esc")
+	if m.focus != focusFiles || m.layout().diffW != 0 {
+		t.Error("esc didn't go back to the commit tab")
+	}
+	// scrolling keys stay in the diff
+	m.key("enter")
+	m.key("end")
+	if m.diff.offset != max(m.diff.rows-ly.diffH, 0) {
+		t.Errorf("offset %d of %d rows in %d", m.diff.offset, m.diff.rows, ly.diffH)
+	}
+}
+
+func TestTooSmallStillFalls(t *testing.T) {
+	m := diffModel(t, 160, 45)
+	m.Update(tea.WindowSizeMsg{Width: 39, Height: 20})
+	if v := ansi.Strip(m.View()); !strings.Contains(v, "window too small") {
+		t.Errorf("no fallback:\n%s", v)
+	}
+	// A wide but short window lays out like a narrow one, with no negative sizes.
+	m.Update(tea.WindowSizeMsg{Width: 160, Height: 12})
+	for _, p := range m.layout().panes {
+		if p.w <= 0 || p.h <= 0 {
+			t.Errorf("pane %+v", p)
+		}
+	}
+	_ = m.View()
+	m.Update(tea.WindowSizeMsg{Width: 160, Height: 8})
+	_ = m.View()
+}
+
+func TestBinaryAndTruncatedRows(t *testing.T) {
+	v := buildRows(&diffResult{Lines: []string{"diff --git a/x b/x", "index 1..2", binaryNote}, Binary: true, Truncated: true}, 60, false)
+	if len(v.rows) != 4 || v.rows[2].kind != rowNote || !strings.Contains(v.rows[3].text, "truncated") {
+		t.Errorf("rows %+v", v.rows)
+	}
+}
