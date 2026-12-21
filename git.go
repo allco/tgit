@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -29,29 +30,73 @@ type notRepoError struct{ dir string }
 
 func (e notRepoError) Error() string { return "not a git repository: " + e.dir }
 
-// git runs a git command in dir and returns its stdout. Optional locks are off, so tgit never
-// takes the index lock behind the user's back (as IDEs do), and colors and pagers are off.
-func git(dir string, args ...string) ([]byte, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), gitTimeout)
-	defer cancel()
+// gitCmd prepares a git command in dir. Optional locks are off, so tgit never takes the index
+// lock behind the user's back (as IDEs do), and colors and pagers are off.
+func gitCmd(ctx context.Context, dir string, args ...string) *exec.Cmd {
 	full := append([]string{"-c", "color.ui=never", "-c", "core.quotepath=off", "--no-pager"}, args...)
 	cmd := exec.CommandContext(ctx, gitCommand, full...)
 	cmd.Dir = dir
 	cmd.Env = append(os.Environ(), "GIT_OPTIONAL_LOCKS=0", "LC_ALL=C", "GIT_TERMINAL_PROMPT=0")
+	return cmd
+}
+
+// gitError turns a failed run into an error with git's own message.
+func gitError(err error, stderr string, args []string) error {
+	if errors.Is(err, exec.ErrNotFound) {
+		return errNoGit
+	}
+	msg := strings.TrimSpace(stderr)
+	if msg == "" {
+		msg = err.Error()
+	}
+	return fmt.Errorf("git %s: %s", args[0], msg)
+}
+
+// git runs a git command in dir and returns its stdout.
+func git(dir string, args ...string) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), gitTimeout)
+	defer cancel()
+	cmd := gitCmd(ctx, dir, args...)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
 	if err != nil {
-		if errors.Is(err, exec.ErrNotFound) {
-			return nil, errNoGit
-		}
-		msg := strings.TrimSpace(stderr.String())
-		if msg == "" {
-			msg = err.Error()
-		}
-		return out, fmt.Errorf("git %s: %s", args[0], msg)
+		return out, gitError(err, stderr.String(), args)
 	}
 	return out, nil
+}
+
+// gitCapped is git for output that can be huge (a diff): it reads at most limit bytes of stdout,
+// then stops git, and says that it did.
+func gitCapped(dir string, limit int, args ...string) (out []byte, truncated bool, err error) {
+	ctx, cancel := context.WithTimeout(context.Background(), gitTimeout)
+	defer cancel()
+	cmd := gitCmd(ctx, dir, args...)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	pipe, err := cmd.StdoutPipe()
+	if err != nil {
+		return nil, false, err
+	}
+	if err := cmd.Start(); err != nil {
+		return nil, false, gitError(err, "", args)
+	}
+	out, rerr := io.ReadAll(io.LimitReader(pipe, int64(limit)+1))
+	if len(out) > limit {
+		out, truncated = out[:limit], true
+		cancel() // enough: don't wait for the rest
+	}
+	werr := cmd.Wait()
+	if truncated {
+		return out, true, nil
+	}
+	if rerr != nil {
+		return out, false, rerr
+	}
+	if werr != nil {
+		return out, false, gitError(werr, stderr.String(), args)
+	}
+	return out, false, nil
 }
 
 // findRepo returns the top folder of the work tree that dir is in.
