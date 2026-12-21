@@ -134,9 +134,9 @@ type model struct {
 	det    detState
 	cache  map[string]*Details // details already loaded, by hash; cleared on reload
 	focus  focusPane
-	bwSet  int  // branches width chosen by the user, 0 = automatic
-	dwSet  int  // details width (when on the right) chosen by the user, 0 = automatic
-	drag   int  // border being dragged with the mouse: 0 none, 1 branches|log, 2 log|details
+	bwSet  int // branches width chosen by the user, 0 = automatic
+	dwSet  int // details width (when on the right) chosen by the user, 0 = automatic
+	drag   int // border being dragged with the mouse: 0 none, 1 branches|log, 2 log|details
 	help   bool
 	err    string // the last error, shown in the status line
 	flash  string // a short note in the status line ("mouse off"), cleared after a while
@@ -758,8 +758,11 @@ func (m *model) layout() layout {
 	if side {
 		ly.side = true
 		ly.dw = clamp((m.width-bw)*2/5, 36, 70)
-		if m.dwSet > 0 {
-			ly.dw = clamp(m.dwSet, minDetailsW, max(m.width-bw-minLogW-3, minDetailsW))
+		if m.bwSet > 0 || m.dwSet > 0 {
+			if m.dwSet > 0 {
+				ly.dw = m.dwSet
+			}
+			ly.dw = clamp(ly.dw, minDetailsW, max(m.width-bw-minLogW-3, minDetailsW))
 		}
 		ly.rw = m.width - bw - ly.dw - 3
 		ly.logH, ly.detH = ly.h, ly.h

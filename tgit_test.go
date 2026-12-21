@@ -799,6 +799,7 @@ func TestResizeGrowShrinkReset(t *testing.T) {
 	if g := m.layout(); g.lw != auto.lw-resizeStep {
 		t.Fatalf("shrink: lw %d", g.lw)
 	}
+	m.key("=")
 	m.focus = focusDetails
 	m.key(">")
 	if g := m.layout(); g.dw != auto.dw+resizeStep || !g.side {
