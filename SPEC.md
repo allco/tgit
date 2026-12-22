@@ -95,6 +95,16 @@ describes what is built.
   6 rows (2 for the info and 2 for the files, when split), the row of sides above the diff 7 rows and the diff 5;
   re-clamped on every layout, so a resize of the terminal keeps them. Per session, not saved (tgit keeps no
   settings).
+- Optional external diff renderer (`render.go`): `delta` if `exec.LookPath` finds it, or the command line in
+  `TGIT_DIFF` (`off`/`builtin`/`none` forces the built-in diff, `delta` forces delta). The raw per-file diff
+  (the same lines the built-in renderer cuts into rows) goes to its stdin, with `--no-gitconfig --paging=never
+  --color-only --line-numbers=false` for delta; it must print one output line per input line. The load runs off
+  the UI thread with a 5 s timeout. Only SGR colours of the output are kept; an erase-to-end-of-line becomes a
+  fill colour for the rest of the row, wrapping carries the colour state to the continuation rows. Line numbers,
+  hunk jumps, `f`, wrapping and the 1 MiB / 40,000-line cap work on the raw lines, so they are unchanged. A failure,
+  timeout or different line count shows the built-in diff, with "· built-in (delta failed)" in the title. The
+  renderer is part of the diff cache key; `x` toggles it for the session. Without delta (and TGIT_DIFF not off) the
+  splash shows "Better diffs: brew install git-delta", and the help and `--help` carry the same note with the docs link.
 - Keys, mouse (click, wheel), help overlay, status line, self-update.
 
 ## 3. Proposed next steps, simplest first

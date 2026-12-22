@@ -153,6 +153,31 @@ an added line only the new one; wrapped lines continue under a blank gutter).
 - A binary file shows "binary file". A diff is loaded up to 1 MiB (or 40,000 lines); past that
   it says "diff truncated", so a huge generated file never freezes tgit.
 
+### Better diffs with delta
+
+If [delta](https://github.com/dandavison/delta) is installed, the Diff pane draws the file's diff
+through it (syntax colours, word-level highlights); without it, tgit draws its own, as above.
+
+```sh
+brew install git-delta
+```
+
+Other platforms: <https://dandavison.github.io/delta/installation.html>. tgit shows this hint on
+the splash and in the help (`?`) while delta is missing, and prints it in `tgit --help` (handy when
+the mouse is captured: `m` turns it off for selecting text).
+
+- The title says which renderer drew the file: `· delta` or `· built-in`. `x` switches between
+  them for the session. Staged, unstaged and untracked files, the whole-file mode, line numbers,
+  hunk jumps, wrapping and the size cap all work the same: tgit pipes the raw diff of one file
+  through `delta --no-gitconfig --paging=never --color-only --line-numbers=false`, so your delta
+  config doesn't change the layout, and keeps only its colours (cursor and link sequences are dropped).
+- If delta fails, takes more than 5 seconds or prints a different number of lines, that file is
+  drawn by tgit and the title says `· built-in (delta failed)`.
+- `TGIT_DIFF` chooses: `off` (or `builtin`, `none`) is tgit's own diff and no hint; `delta` forces
+  delta (with a fallback if it isn't installed); anything else is a command line (words split like a
+  shell would, no shell runs) used in place of delta. It gets the raw unified diff of **one file** on
+  stdin and must print the coloured diff on stdout, **one output line for each input line**.
+
 ### Uncommitted changes
 
 When the log shows the checked-out branch (or `HEAD`, which is also the detached commit) and the
@@ -217,6 +242,7 @@ one and offers to restart. `tgit --update` does the same from the command line.
 | `]` `[` | next / previous hunk, in the diff |
 | `w` | wrap long lines in the diff, or cut them |
 | `f` | the diff shows the whole file, or only the changes |
+| `x` | draw the diff with delta, or with tgit's own renderer (when delta is installed) |
 | `z` | show the diff full screen / bring the other sides back |
 | `` ` `` / `/` | filter the tree or the log (see Filtering) |
 | `esc` | clear the filter, or turn the mouse back on; in the diff and the files, go back one side |
@@ -251,6 +277,7 @@ TGIT_SHOW=1 go test -run TestShow -v .   # prints the screen for a test reposito
 | `details.go` | a commit's details: `git show` for the message and the changed files, and the info lines |
 | `files.go` | the changed-files tree: folders, joined chains, groups, the cursor |
 | `diff.go` | the diff side: loading and caching, cutting into rows, colours, scrolling keys |
+| `render.go` | the optional external diff renderer (delta, `TGIT_DIFF`): detection, running it, safe colours |
 | `status.go` | `git status` (the uncommitted changes) and the per-file `git show` / `git diff` |
 | `ui.go` | the Bubble Tea app: loading, keys, mouse, the layout (panes and shared borders), the log columns, the uncommitted row, the status line, help |
 | `splash.go` | the start-up splash and the logo |
