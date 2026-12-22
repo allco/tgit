@@ -76,7 +76,7 @@ describes what is built.
 - **Install and update** like tdash: GitHub releases, Homebrew (`allco/tap/tgit`), and the
   self-update (a Homebrew install only shows a new release, as `brew upgrade tgit`). Each stable release opens a pull request on the tap.
 
-## 2. Built (v0.1.0)
+## 2. Built (up to v0.4.0)
 
 - Splash with the loading steps ("Opening repository…", "Reading branches and tags…", "Reading commit log…"),
   ticked off as they finish; up for at least 600 ms (`splashMin`, per model `splashFor`) and until the
@@ -86,7 +86,8 @@ describes what is built.
 - Details of the selected commit: message, author/committer, hash, parents (Info); changed files
   as a folder tree (Files); the colored diff of the selected file (Diff; `n`/`p` files, `]`/`[`
   hunks, `w` wrap, `f` whole file, `z` maximise; line numbers in a gutter); the uncommitted changes as a first log row; `H` for HEAD.
-- (v0.2.0) Filters on the tree and the log; text selection mode (`m`).
+- Filters on the tree and the log; text selection mode (`m`).
+- Sync with the disk every 3 s (section 1).
 - Resizable sides: `<` / `>` shrink / grow the focused side by 2 columns, `=` resets; dragging a border
   with the mouse does the same. The horizontal split above the Diff (or, below 130 columns, between the log and
   the commit side) moves by 2 rows with `<` / `>` on the Diff, the log or the Files, and by dragging its border;
@@ -109,15 +110,13 @@ describes what is built.
 
 ## 3. Proposed next steps, simplest first
 
-1. **Diff polish:** intra-line (word) highlighting, side-by-side view, line numbers.
-3. **Auto-refresh:** watch `.git/HEAD`, `.git/refs`, `.git/packed-refs` (polling, as tdash does
-   for its config) and reload when they change, e.g. after a commit in another terminal.
-4. **More log filters** as IDEA's dropdowns: author, path, date range (git-side).
-5. **"All branches"** toggle: `git log --all` with the full graph.
-6. **Branch actions** from the tree (with a confirm): checkout, new branch from here, rename,
+1. **Diff polish:** intra-line (word) highlighting without delta, side-by-side view.
+2. **More log filters** as IDEA's dropdowns: author, path, date range (git-side).
+3. **"All branches"** toggle: `git log --all` with the full graph.
+4. **Branch actions** from the tree (with a confirm): checkout, new branch from here, rename,
    delete, fetch.
-7. **Local changes:** stage / unstage and commit (the read-only view of them is built).
-8. Later: push / pull, cherry-pick, revert, reset, rebase, stash, blame.
+5. **Local changes:** stage / unstage and commit (the read-only view of them is built).
+6. Later: push / pull, cherry-pick, revert, reset, rebase, stash, blame.
 
 ## 4. Open questions
 
