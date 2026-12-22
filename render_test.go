@@ -307,3 +307,21 @@ func TestRealDelta(t *testing.T) {
 		t.Logf("through delta\n%s", m.View())
 	}
 }
+
+func TestShowRenderer(t *testing.T) {
+	if os.Getenv("TGIT_SHOW") == "" {
+		t.Skip("TGIT_SHOW=1 prints the screen")
+	}
+	m := readyModel(t, hunksRepo(t))
+	m.rend = diffRenderer{hint: true}
+	m.Update(tea.WindowSizeMsg{Width: 110, Height: 24})
+	m.splash, m.splashMinDone = true, false
+	t.Logf("splash\n%s", m.splashView())
+	m.splash = false
+	m.help = true
+	t.Logf("help\n%s", m.helpView())
+	b := diffModelWith(t, "off", 110, 24)
+	t.Logf("built-in\n%s", b.View())
+	f := diffModelWith(t, fakeRenderer(t, "fakediff", colorEach), 110, 24)
+	t.Logf("fake renderer\n%s", f.View())
+}
