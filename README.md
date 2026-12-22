@@ -32,7 +32,25 @@ The focused side has an orange border and title. The sides tab goes through are 
 log, the files and the diff. Under 130 columns the commit side sits under the log instead of
 beside it, and the diff is its other tab: `enter` on a file shows it, `esc` goes back.
 
-The design, including what isn't built yet, is in [SPEC.md](SPEC.md).
+![The wide layout: branches, log, a commit with its files, and its diff](docs/screenshots/overview.png)
+
+The uncommitted changes are the log's first row, with their files in Staged, Unstaged and Untracked
+groups:
+
+![The uncommitted changes and the diff of an unstaged file](docs/screenshots/uncommitted.png)
+
+With [delta](#better-diffs-with-delta) installed the diff gets syntax colours:
+
+![The diff drawn by delta](docs/screenshots/delta.png)
+
+Narrower terminals put the commit side under the log, with the diff as its other tab:
+
+![The narrow layout, on the Diff tab](docs/screenshots/narrow.png)
+
+![The splash, while the log loads](docs/screenshots/splash.png)
+
+The screenshots use a made-up repository. The design, including what isn't built yet, is in
+[SPEC.md](SPEC.md).
 
 ## Install
 
@@ -271,6 +289,17 @@ go vet ./...
 TGIT_SHOW=1 go test -run 'TestShow' -v .   # prints the screen (and the splash) for a test repository
 ```
 
+To regenerate the screenshots after a UI change, install
+[freeze](https://github.com/charmbracelet/freeze) (`go install github.com/charmbracelet/freeze@v0.2.2`),
+Google Chrome and `python3`, then run `./scripts/screenshots.sh < /dev/null`. `delta.png` also needs
+[delta](https://github.com/dandavison/delta) and is skipped without it. The test builds the demo
+repository (an invented project, people and dates) in a temp folder and fixes the clock, so the
+output is the same on every run. The first run downloads the
+[JuliaMono](https://github.com/cormullion/juliamono) font into `~/.cache/tgit`, because it has every
+glyph tgit draws at one width; `scripts/svg-grid.py` then puts every run of text on its terminal
+cell. `CHROME` and `CHROME_FLAGS` set the browser and its flags. The PNGs are stored with Git LFS
+(`git lfs install` once). A plain `go test ./...` skips the screenshot test.
+
 | File | Contains |
 |---|---|
 | `main.go` | flags, `--help` text, startup |
@@ -287,6 +316,7 @@ TGIT_SHOW=1 go test -run 'TestShow' -v .   # prints the screen (and the splash) 
 | `splash.go` | the start-up splash and the logo |
 | `update.go`, `update_source.go`, `restart*.go` | the update check and self-update (shared with tdash and tglab) |
 | `scripts/build.sh`, `scripts/install.sh` | build with the version from `git describe`; install into `~/bin` |
+| `screenshot_test.go`, `demo_repo_test.go`, `scripts/screenshots.sh`, `scripts/svg-grid.py` | render the README screenshots from a made-up repository |
 
 ### CI and releases
 
