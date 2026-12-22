@@ -155,6 +155,8 @@ type model struct {
 	dcache   map[string]*diffResult // diffs already loaded, by request; cleared on reload
 	zoom     bool                   // the diff fills the screen
 	diffFull bool                   // the diff shows the whole file, not only the changes
+	rend     diffRenderer           // delta, or what TGIT_DIFF names; none when the built-in diff is all there is
+	rendOn   bool                   // the Diff pane uses it (x switches it off for the session)
 	cache    map[string]*Details    // details already loaded, by hash; cleared on reload
 	focus    focusPane
 	bwSet    int // branches width chosen by the user, 0 = automatic
@@ -176,7 +178,7 @@ func newModel(dir string) *model {
 	sp := spinner.New()
 	sp.Spinner = spinner.Dot
 	sp.Style = lipgloss.NewStyle().Foreground(accent)
-	return &model{
+	m := &model{
 		dir:       dir,
 		splash:    true,
 		splashFor: splashMin,
@@ -188,6 +190,9 @@ func newModel(dir string) *model {
 		cache:     map[string]*Details{},
 		dcache:    map[string]*diffResult{},
 	}
+	m.rend = envRenderer()
+	m.rendOn = m.rend.available()
+	return m
 }
 
 func (m *model) Init() tea.Cmd {
