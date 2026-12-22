@@ -94,6 +94,15 @@ grouped as staged, unstaged and untracked, each with its diff. tgit only reads; 
 nothing in the repository. Selecting a branch doesn't check it out. tgit looks for a newer
 release at start and once a day; the status line shows one, and u updates (after asking).
 
+Diffs: if delta (https://github.com/dandavison/delta) is installed, the diff of a file is drawn by
+it; else by tgit itself. To get it: brew install git-delta
+(other platforms: https://dandavison.github.io/delta/installation.html). x switches between the
+two in the session. TGIT_DIFF chooses: off (or builtin, none) is tgit's own diff, delta forces
+delta, and any other value is a command line (split like a shell would, no shell runs) used in
+place of delta: it gets the raw unified diff of one file on stdin and must print the coloured
+diff on stdout, one output line for each input line. If it fails, times out (5 s) or prints a
+different number of lines, tgit's own diff is shown and the title says so.
+
 Keys:
   tab, shift+tab    next / previous side: branches, log, files, diff
   up/down, k/j      move; the log follows the tree, the files the log, the diff the files;
@@ -109,6 +118,7 @@ Keys:
   ], [              next / previous hunk (in the diff)
   w                 wrap long lines in the diff, or cut them
   f                 the diff shows the whole file, or only the changes
+  x                 draw the diff with delta / with tgit's own renderer (see Diffs above)
   z                 show the diff full screen / bring the other sides back
   / or `+"`"+`            filter the tree or the log; a space matches anything (in the box:
                     type, up/down move the list, enter keeps the filter, esc clears it)

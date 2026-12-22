@@ -1730,6 +1730,7 @@ var helpKeys = [][2]string{
 	{"] [", "next / previous hunk (in the diff)"},
 	{"w", "wrap long lines in the diff, or cut them"},
 	{"f", "the diff shows the whole file, or only the changes"},
+	{"x", "draw the diff with delta, or with tgit's own renderer (when delta is installed)"},
 	{"z", "show the diff full screen / bring the other sides back"},
 	{"` /", "filter the tree or the log; a space matches anything"},
 	{"esc", "clear the filter (in the box, or on a filtered list)"},
@@ -1757,7 +1758,13 @@ func (m *model) helpView() string {
 	body = append(body, "",
 		dimStyle.Render("Selecting a branch shows its log; it doesn't check it out. Nothing here changes the repository."),
 		dimStyle.Render("Mouse: a click selects (again: opens/closes a folder), the wheel moves."),
-		dimStyle.Render("In the filter box: type, ↑ ↓ move the list, enter keeps the filter."),
+		dimStyle.Render("In the filter box: type, ↑ ↓ move the list, enter keeps the filter."))
+	if m.rend.hint {
+		body = append(body,
+			dimStyle.Render("Diffs: delta draws them better: "+deltaInstall+"   (the command is also in `tgit --help`)"),
+			dimStyle.Render("  other platforms: "+deltaDocsURL+"   ·   TGIT_DIFF=off keeps tgit's own diff"))
+	}
+	body = append(body,
 		"",
 		dimStyle.Render(projectURL("tgit")),
 		dimStyle.Render("any key closes this help"))

@@ -67,6 +67,15 @@ func (m *model) splashStatus() string {
 	return strings.Join(lines, "\n")
 }
 
+// splashHint is the extra line under the loading steps that says how to get better diffs; empty
+// when delta is installed (or TGIT_DIFF turns it off).
+func (m *model) splashHint() string {
+	if !m.rend.hint {
+		return ""
+	}
+	return "\n" + dimStyle.Render("Better diffs: "+deltaInstall)
+}
+
 // splashView centres the logo, the version and the loading state (or why tgit can't start).
 func (m *model) splashView() string {
 	var logo string
@@ -81,9 +90,9 @@ func (m *model) splashView() string {
 	case m.fatal != nil:
 		status = errStyle.Render(m.fatal.Error()) + "\n\n" + dimStyle.Render("press any key to quit")
 	case m.loading():
-		status = lipgloss.NewStyle().Align(lipgloss.Left).Render(m.splashStatus())
+		status = lipgloss.NewStyle().Align(lipgloss.Left).Render(m.splashStatus() + m.splashHint())
 	case !m.splashMinDone:
-		status = m.splashStatus()
+		status = lipgloss.NewStyle().Align(lipgloss.Left).Render(m.splashStatus() + m.splashHint())
 	}
 	sub := version
 	if m.root != "" {
