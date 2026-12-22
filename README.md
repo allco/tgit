@@ -141,7 +141,7 @@ the `diff --git` / `index` / `---` / `+++` lines dim. A dim gutter on the left h
 new line number of every line, taken from the hunk headers (a removed line has only the old one,
 an added line only the new one; wrapped lines continue under a blank gutter).
 
-- `↑` `↓` `k` `j`, the page keys, `g` / `G` and the wheel scroll. `]` / `[` jump to the next /
+- `↑` `↓` `k` `j`, the page keys (`space` too), `g` / `G` and the wheel scroll. `]` / `[` jump to the next /
   previous hunk, `n` / `p` to the next / previous file (the files cursor moves too), `w` wraps
   long lines instead of cutting them.
 - `f` switches between the changes with 3 lines of context and the whole file with the changes
@@ -152,6 +152,10 @@ an added line only the new one; wrapped lines continue under a blank gutter).
   split between the diff and what is above it; so does dragging its border.
 - A binary file shows "binary file". A diff is loaded up to 1 MiB (or 40,000 lines); past that
   it says "diff truncated", so a huge generated file never freezes tgit.
+- Text from git is cleaned before it is drawn: tabs become four spaces, and carriage returns,
+  escape sequences and invisible characters (zero-width and bidi marks) are dropped, so a file or
+  a commit message can't move the cursor or garble the screen. This covers commit messages, names,
+  paths and diffs.
 
 ### Better diffs with delta
 
@@ -195,7 +199,7 @@ work tree is clean, and a log filter hides it unless it matches. Selecting it sh
 
 `r` refreshes it, and so does the terminal getting the focus back (when the terminal reports
 that), so changes made in your editor show up when you come back. The selection stays on its
-commit when the row appears or goes. Every 3 seconds tgit also checks the disk (see below). This view is read only: nothing is staged or committed.
+commit when the row appears or goes. This view is read only: nothing is staged or committed.
 
 **Sync with the disk.** Every 3 seconds, in the background, tgit compares the refs, HEAD and
 `git status` (with the size and time of each changed file) with the last look. New commits,
@@ -264,7 +268,7 @@ commit side, when that is under the log) and the one between the commit info and
 ```sh
 go test ./...
 go vet ./...
-TGIT_SHOW=1 go test -run TestShow -v .   # prints the screen for a test repository
+TGIT_SHOW=1 go test -run 'TestShow' -v .   # prints the screen (and the splash) for a test repository
 ```
 
 | File | Contains |
