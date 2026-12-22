@@ -1570,7 +1570,7 @@ func (m *model) logRows(w, h int) []string {
 		dateW = 0
 	}
 	subjW := max(w-1-gw-authorW-dateW, 4)
-	now := time.Now()
+	now := clock()
 
 	var lines []string
 	for i := l.offset; i < end; i++ {
@@ -1654,6 +1654,9 @@ func (m *model) labels(hash string) string {
 	}
 	return s
 }
+
+// clock is the time the log's dates are shown against; the screenshot test fixes it.
+var clock = time.Now
 
 // shortDate is IDEA-like: the time for today, "Yesterday", the day and month this year, else
 // the full date.
