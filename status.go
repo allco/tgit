@@ -115,10 +115,11 @@ type diffReq struct {
 	path string
 	old  string // the path before a rename
 	full bool   // the whole file, not only the changes with their context
+	ext  string // the external renderer's command (words joined by \x1f); "" for the built-in one
 }
 
 func (r diffReq) key() string {
-	return fmt.Sprintf("%d\x00%s\x00%s\x00%s\x00%t", r.kind, r.hash, r.path, r.old, r.full)
+	return fmt.Sprintf("%d\x00%s\x00%s\x00%s\x00%t\x00%s", r.kind, r.hash, r.path, r.old, r.full, r.ext)
 }
 
 // wip is whether the diff is of an uncommitted change (it can change under us).
@@ -136,9 +137,28 @@ type diffResult struct {
 	Lines     []string
 	Binary    bool
 	Truncated bool
+	Ext       []extLine // the lines as the external renderer drew them; nil for the built-in one
+	Note      string    // why the built-in renderer was used though an external one was asked for
 }
 
+// loadFileDiff loads the diff of one file, drawn by the external renderer when the request names
+// one and it works; else the result has the raw lines only, and a note if the renderer failed.
 func loadFileDiff(root string, r diffReq) (*diffResult, error) {
+	res, err := loadRawDiff(root, r)
+	if err != nil || r.ext == "" || res.Binary || len(res.Lines) == 0 {
+		return res, err
+	}
+	cmd := strings.Split(r.ext, "\x1f")
+	ext, xerr := runExt(cmd, res.Lines)
+	if xerr != nil {
+		res.Note = strings.TrimSuffix(filepath.Base(cmd[0]), filepath.Ext(cmd[0])) + " failed"
+		return res, nil
+	}
+	res.Ext = ext
+	return res, nil
+}
+
+func loadRawDiff(root string, r diffReq) (*diffResult, error) {
 	paths := []string{"--", r.path}
 	if r.old != "" {
 		paths = []string{"--", r.old, r.path}

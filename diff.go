@@ -54,10 +54,12 @@ const (
 type diffRow struct {
 	text string
 	kind rowKind
-	cont bool // the continuation of a wrapped line
-	line int  // the line of the diff it belongs to
-	old  int  // the line number in the old file; 0 for none (and for continuation rows)
-	new  int  // the line number in the new file; 0 for none
+	cont bool   // the continuation of a wrapped line
+	ext  bool   // text is drawn by the external renderer
+	fill string // with ext: the colour to fill the rest of the row with
+	line int    // the line of the diff it belongs to
+	old  int    // the line number in the old file; 0 for none (and for continuation rows)
+	new  int    // the line number in the new file; 0 for none
 }
 
 // diffRows is the diff cut into rows for one width.
@@ -176,7 +178,10 @@ func buildRows(res *diffResult, w int, wrap bool) *diffRows {
 	inHunk := false
 	n := 0 // the line being cut
 	prevChange := false
-	add := func(text string, kind rowKind) {
+	add := func(text string, kind rowKind, x *extLine) {
+		if x != nil {
+			text = x.text
+		}
 		if kind == rowHunk {
 			v.hunks = append(v.hunks, len(v.rows))
 		}
@@ -189,12 +194,23 @@ func buildRows(res *diffResult, w int, wrap bool) *diffRows {
 		if n < len(olds) {
 			o, nw = olds[n], news[n]
 		}
+		base := diffRow{kind: kind, line: n}
+		if x != nil {
+			base.ext, base.fill = true, x.fill
+		}
 		if !wrap || ansi.StringWidth(text) <= tw {
-			v.rows = append(v.rows, diffRow{text: text, kind: kind, line: n, old: o, new: nw})
+			r := base
+			r.text, r.old, r.new = text, o, nw
+			v.rows = append(v.rows, r)
 			return
 		}
+		carry := ""
 		for i, part := range strings.Split(ansi.Hardwrap(text, tw, true), "\n") {
-			r := diffRow{text: part, kind: kind, cont: i > 0, line: n}
+			r := base
+			r.text, r.cont = carry+part, i > 0
+			if x != nil { // the colours go on in the next row
+				carry = sgrAfter(carry, part)
+			}
 			if i == 0 {
 				r.old, r.new = o, nw
 			}
@@ -204,11 +220,15 @@ func buildRows(res *diffResult, w int, wrap bool) *diffRows {
 	for _, l := range res.Lines {
 		var kind rowKind
 		kind, inHunk = classify(l, inHunk)
-		add(l, kind)
+		var x *extLine
+		if res.Ext != nil {
+			x = &res.Ext[n]
+		}
+		add(l, kind, x)
 		n++
 	}
 	if res.Truncated {
-		add(fmt.Sprintf("… diff truncated: only the first %d KiB (or %d lines) are loaded", diffCap>>10, diffMaxLines), rowNote)
+		add(fmt.Sprintf("… diff truncated: only the first %d KiB (or %d lines) are loaded", diffCap>>10, diffMaxLines), rowNote, nil)
 	}
 	return v
 }
@@ -220,6 +240,9 @@ func (m *model) wantDiff() (diffReq, bool) {
 		return diffReq{}, false
 	}
 	req := diffReq{kind: f.dk, path: f.file.Path, old: f.file.Old, full: m.diffFull}
+	if m.rendOn {
+		req.ext = m.rend.ext()
+	}
 	if d.Wip == nil {
 		req.kind, req.hash = diffCommit, d.Hash
 	}
@@ -296,6 +319,14 @@ func (m *model) diffTitle(ly layout) string {
 			t += " · whole file"
 		} else {
 			t += " · changes"
+		}
+		switch {
+		case m.diff.res != nil && m.diff.res.Ext != nil:
+			t += " · " + m.rend.label
+		case m.diff.res != nil && m.diff.res.Note != "":
+			t += " · built-in (" + m.diff.res.Note + ")"
+		case m.rend.available() && !m.rendOn:
+			t += " · built-in"
 		}
 	}
 	if m.diff.wrap {
@@ -380,6 +411,13 @@ func styleRow(r diffRow, w, gw int) string {
 		gwid = 2*gw + 3
 	}
 	text := ansi.Truncate(r.text, max(w-gwid, 0), "…")
+	if r.ext { // the renderer's own colours; its fill colour takes the rest of the row
+		out := g + text + "\x1b[0m"
+		if pad := w - gwid - lipgloss.Width(text); pad > 0 && r.fill != "" {
+			out += r.fill + strings.Repeat(" ", pad) + "\x1b[0m"
+		}
+		return out
+	}
 	pad := strings.Repeat(" ", max(w-gwid-lipgloss.Width(text), 0))
 	switch r.kind {
 	case rowAdd:
@@ -431,6 +469,8 @@ func (m *model) diffKey(k string) tea.Cmd {
 		m.toggleWrap(ly.diffW)
 	case "f":
 		return m.toggleFull(ly.diffW)
+	case "x":
+		return m.toggleRenderer(ly.diffW)
 	}
 	d.offset = clamp(d.offset, 0, max(d.rows-ly.diffH, 0))
 	return nil
@@ -517,11 +557,28 @@ func (m *model) applyAnchor() {
 // toggleFull switches between the changes with their context and the whole file, staying at the
 // same line of the file. The other mode is cached on its own; when it isn't, it loads at once.
 func (m *model) toggleFull(w int) tea.Cmd {
+	return m.switchDiff(w, func() { m.diffFull = !m.diffFull })
+}
+
+// toggleRenderer switches between the external renderer and the built-in one for this session.
+func (m *model) toggleRenderer(w int) tea.Cmd {
+	if !m.rend.available() {
+		if m.rend.hint {
+			return m.setFlash("no delta: " + deltaInstall + " (tgit --help)")
+		}
+		return m.setFlash("external diff is off (TGIT_DIFF)")
+	}
+	return m.switchDiff(w, func() { m.rendOn = !m.rendOn })
+}
+
+// switchDiff changes how the diff is loaded (change does), and shows the new one at the same line.
+func (m *model) switchDiff(w int, change func()) tea.Cmd {
 	if m.diff.want == "" {
+		change()
 		return nil
 	}
 	top := m.topLine(w)
-	m.diffFull = !m.diffFull
+	change()
 	m.diff.want = "" // wantDiff has another key now
 	cmd := m.syncDiff()
 	m.diff.anchor = top

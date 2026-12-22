@@ -675,6 +675,10 @@ func (m *model) handleKey(k string) tea.Cmd {
 		return tea.Quit
 	case "m":
 		return m.toggleMouse()
+	case "x":
+		if m.focus != focusDiff { // in the diff the key is handled with the others
+			return m.toggleRenderer(max(m.layout().diffW, m.width-2))
+		}
 	case "`", "/":
 		switch m.focus {
 		case focusBranches:
